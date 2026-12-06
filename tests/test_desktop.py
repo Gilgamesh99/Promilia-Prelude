@@ -1,7 +1,9 @@
 """Integration boundaries for backups, playtime and the localhost window."""
 
 import copy
+import http.client
 import json
+import socket
 import subprocess
 import tempfile
 import threading
@@ -172,6 +174,26 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(opened.wait(3))
             fallback.assert_called_once_with(server.url)
             self.assertIsNone(server.desktop)
+
+    def test_rejected_upload_can_arrive_after_response_headers(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        with LocalServer(self.app, web) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with socket.create_connection(server.server_address, timeout=3) as client:
+                    client.sendall((f"POST /api HTTP/1.0\r\nHost: {server.authority}\r\n"
+                                    "Content-Type: application/json\r\nContent-Length: 4\r\n\r\n").encode("ascii"))
+                    with http.client.HTTPResponse(client) as response:
+                        response.begin()
+                        self.assertEqual(response.status, 403)
+                        client.sendall(b"ab")
+                        client.sendall(b"cd")
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertFalse(json.load(response)["ok"])
+            finally:
+                server.shutdown()
+                worker.join(4)
 
     def test_loopback_api_and_bootstrap(self):
         web = Path(__file__).resolve().parents[1] / "web"

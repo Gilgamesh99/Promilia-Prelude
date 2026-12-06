@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -144,9 +145,29 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, value):
         self.send_bytes(status, "application/json; charset=utf-8", json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
 
+    def reject_request(self, status, message):
+        self.send_json(status, {"ok": False, "error": message})
+        if self.command != "POST":
+            return
+        # Closing a Windows socket with an unread body can reset the connection
+        # before the browser receives its error. Send the response first, then
+        # give a small pending upload a bounded opportunity to finish.
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            remaining = min(int(self.headers.get("Content-Length", "0")), 64 * 1024)
+            deadline = time.monotonic() + 0.5
+            while remaining > 0 and (timeout := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(timeout)
+                block = self.rfile.read1(min(remaining, 8192))
+                if not block:
+                    break
+                remaining -= len(block)
+        except (OSError, ValueError):
+            pass
+
     def trusted_host(self):
         if self.headers.get("Host") != self.server.authority:
-            self.send_json(403, {"ok": False, "error": "请求来自未知主机。"})
+            self.reject_request(403, "请求来自未知主机。")
             return False
         return True
 
@@ -234,19 +255,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted_host():
             return
         if self.path != "/api":
-            self.send_json(404, {"ok": False, "error": "找不到该操作。"})
+            self.reject_request(404, "找不到该操作。")
             return
         if (self.headers.get("Origin") not in (None, self.server.url)
                 or not hmac.compare_digest(self.headers.get("X-Prelude-Key", "").encode(), self.server.key.encode())):
-            self.send_json(403, {"ok": False, "error": "窗口已失效，请重新打开星原序曲。"})
+            self.reject_request(403, "窗口已失效，请重新打开星原序曲。")
             return
         if self.headers.get_content_type() != "application/json":
-            self.send_json(415, {"ok": False, "error": "请求格式必须为 JSON。"})
+            self.reject_request(415, "请求格式必须为 JSON。")
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if size < 1 or size > MAX_BODY:
-                self.send_json(413, {"ok": False, "error": "文件过大或为空，单次请求上限为 64 MiB。"})
+                self.reject_request(413, "文件过大或为空，单次请求上限为 64 MiB。")
                 return
             request = json.loads(self.rfile.read(size))
             if not isinstance(request, dict) or not isinstance(request.get("action"), str):
