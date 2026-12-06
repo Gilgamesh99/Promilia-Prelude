@@ -73,7 +73,8 @@ internal sealed class PreludeWindow : Form
             String.IsNullOrEmpty(target.Host) || target.UserInfo.Length != 0 || target.IsLoopback) return;
         try
         {
-            using (Process opened = Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true })) { }
+            Process opened = Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
+            if (opened != null) opened.Dispose();
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -97,6 +98,12 @@ internal sealed class PreludeWindow : Form
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
 
+            // Apply the origin check to document loads; the news feed may still use HTTPS images.
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
+            core.WebResourceRequested += (s, e) => {
+                if (!IsLocalPage(e.Request.Uri))
+                    e.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "Content-Length: 0");
+            };
             core.NavigationStarting += (s, e) => {
                 if (IsLocalPage(e.Uri)) return;
                 e.Cancel = true;
