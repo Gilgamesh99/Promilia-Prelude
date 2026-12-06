@@ -1,0 +1,1052 @@
+import { icon } from './icons.js';
+import { renderRecords } from './profile_views.js';
+
+const pages = {
+  home: ['首页', '启程大厅'], news: ['新闻', '官方新闻'], shots: ['截图', '截图库'],
+  settings: ['资源与设置', '资源与设置'], accounts: ['账号', '账号'],
+  observations: ['观测', '观测'], events: ['活动', '活动'], dust: ['日渡尘影', '日渡尘影']
+};
+const recordPages = new Set(['accounts', 'observations', 'events', 'dust']);
+const mapUrl = 'https://gilgamesh99.github.io/Azur_Promilia_Map/';
+const pathFields = [
+  { key: 'gameDir', target: 'game', name: '游戏目录', icon: 'game' },
+  { key: 'launcherDir', target: 'launcher', name: '官方启动器目录', icon: 'launcher' },
+  { key: 'screenshotDir', target: 'screenshots', name: '截图目录', icon: 'shots' }
+];
+const byId = id => document.getElementById(id);
+const mediaNarrow = window.matchMedia('(max-width: 740px)');
+let currentPage = 'home';
+let state = null;
+let stateRequest = 0;
+let updateVisibleState = null;
+let pendingPathFocus = null;
+let newsCache;
+let newsCachedAt = 0;
+let newsRequest;
+let shotRequest;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function button(label, iconName, className, action) {
+  const control = el('button', className || 'btn');
+  control.type = 'button';
+  if (iconName) control.append(icon(iconName, 18));
+  if (label) control.append(el('span', '', label));
+  if (action) control.addEventListener('click', action);
+  return control;
+}
+
+function iconButton(label, iconName, action, extra = '') {
+  const control = button(null, iconName, 'icon-button ' + extra, action);
+  control.setAttribute('aria-label', label);
+  control.title = label;
+  return control;
+}
+
+function note(text, type = 'info') {
+  const node = el('div', 'notice notice-' + type);
+  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  node.append(icon(type === 'error' ? 'warning' : 'info', 17), el('span', '', text));
+  return node;
+}
+
+function notify(message, type = 'success') {
+  if (!message) return;
+  const kind = ['success', 'error', 'info'].includes(type) ? type : 'info';
+  const toast = el('div', 'toast toast-' + kind);
+  const text = el('span', '', message);
+  text.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  toast.append(icon(kind === 'error' ? 'warning' : kind === 'success' ? 'check' : 'info', 19), text,
+    iconButton('关闭提示', 'close', () => toast.remove(), 'toast-close'));
+  byId('toasts').append(toast);
+  if (kind !== 'error') window.setTimeout(() => toast.remove(), 5200);
+}
+
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error || '操作未能完成，请重试。');
+}
+
+async function busy(control, work, onError = message => notify(message, 'error')) {
+  if (control.disabled || control.getAttribute('aria-busy') === 'true') return;
+  control.setAttribute('aria-busy', 'true');
+  try { return await work(); }
+  catch (error) { onError(errorText(error)); }
+  finally { control.removeAttribute('aria-busy'); }
+}
+
+async function api(action, payload = {}) {
+  let response;
+  try {
+    response = await fetch('/api', {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-Prelude-Key': document.querySelector('meta[name="prelude-key"]').content },
+      body: JSON.stringify({ action, payload })
+    });
+  } catch { throw new Error('无法连接本地服务，请重新打开启动器后重试。'); }
+  let result;
+  try { result = await response.json(); }
+  catch { throw new Error('本地服务返回了无法读取的响应（HTTP ' + response.status + '）。'); }
+  if (!response.ok || result?.ok !== true) {
+    const detail = typeof result?.error === 'string' ? result.error : result?.error?.message;
+    throw new Error(detail || '本地服务未能完成操作（HTTP ' + response.status + '）。');
+  }
+  return result.data;
+}
+
+function externalUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const parsed = new URL(value);
+    return ['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch { return null; }
+}
+
+async function openExternal(url) {
+  const safe = externalUrl(url);
+  if (!safe) throw new Error('此链接无有效的网页地址。');
+  await api('external.open', { url: safe });
+}
+
+function dateValue(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const numeric = typeof value === 'number' || (typeof value === 'string' && /^[0-9]{10,13}$/.test(value));
+  const date = new Date(numeric ? Number(value) * (Number(value) < 1e11 ? 1000 : 1) : value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+const localDay = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
+const shortDay = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' });
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+function dateTime(value) {
+  const date = dateValue(value);
+  return date ? localDay.format(date) + ' ' + clock.format(date) : '';
+}
+function shortDate(value) {
+  const date = dateValue(value);
+  return date ? shortDay.format(date).replace('/', '-') : '';
+}
+function sizeText(bytes) {
+  const size = Number(bytes);
+  if (!Number.isFinite(size) || size < 0 || bytes == null) return '';
+  if (size >= 1024 ** 2) return (size / 1024 ** 2).toFixed(1) + ' MB';
+  if (size >= 1024) return Math.round(size / 1024) + ' KB';
+  return size + ' B';
+}
+function durationText(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds < 0 || value == null) return '';
+  if (seconds < 60) return Math.floor(seconds) + ' 秒';
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes / 60) + ' 小时' + (minutes % 60 ? ' ' + (minutes % 60) + ' 分钟' : '');
+}
+
+function accountName(value) {
+  if (typeof value === 'string') return value.trim();
+  const name = value?.name || value?.alias;
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+function updateChrome() {
+  const account = accountName(state?.activeAccount);
+  const switcher = byId('account-switch');
+  switcher.title = account ? '当前账号：' + account : '管理账号';
+  switcher.setAttribute('aria-label', switcher.title);
+  switcher.replaceChildren(icon('user', 18));
+  if (account) switcher.append(el('span', 'header-account-name', account));
+  byId('app-version').textContent = state?.version ? 'v' + String(state.version).replace(/^v/i, '') : '数据目录';
+}
+
+async function readState(rescan = false) {
+  const request = ++stateRequest;
+  try {
+    const next = await api('state', rescan ? { refresh: true } : {});
+    if (request === stateRequest) {
+      state = next;
+      byId('service-error').hidden = true;
+      updateChrome();
+      updateVisibleState?.();
+    }
+    return next;
+  } catch (error) {
+    if (request === stateRequest) {
+      const slot = byId('service-error');
+      const problem = note('本地状态读取失败：' + errorText(error), 'error');
+      const retry = button('重试', 'refresh', 'text-button', () => busy(retry, readState, () => {}));
+      problem.append(retry);
+      slot.replaceChildren(problem);
+      slot.hidden = false;
+    }
+    throw error;
+  }
+}
+
+async function refresh() {
+  await readState();
+  if (recordPages.has(currentPage)) renderPage(false);
+}
+
+function loading(text) {
+  const row = el('div', 'loading-row');
+  row.setAttribute('role', 'status');
+  row.append(el('span', 'spinner'), el('span', '', text));
+  return row;
+}
+
+function emptyState(symbol, title, detail, compact = false) {
+  const block = el('div', 'empty-state' + (compact ? ' compact-empty' : ''));
+  const mark = el('span', 'empty-mark');
+  mark.append(icon(symbol, compact ? 22 : 29));
+  block.append(mark, el('strong', '', title));
+  if (detail) block.append(el('p', '', detail));
+  return block;
+}
+
+function showDrawer(open, returnFocus = true) {
+  const shown = open && mediaNarrow.matches;
+  const sidebar = byId('sidebar');
+  document.body.classList.toggle('drawer-open', shown);
+  byId('nav-scrim').hidden = !shown;
+  byId('menu-toggle').setAttribute('aria-expanded', String(shown));
+  sidebar.inert = mediaNarrow.matches && !shown;
+  if (shown) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
+  else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
+  byId('canvas').inert = shown;
+  if (shown) (sidebar.querySelector('[aria-current="page"]') || byId('close-nav')).focus();
+  else if (returnFocus && mediaNarrow.matches) byId('menu-toggle').focus();
+}
+
+function navigate(page) {
+  if (!Object.hasOwn(pages, page)) return;
+  if (location.hash === '#' + page) {
+    if (document.body.classList.contains('drawer-open')) showDrawer(false);
+    return;
+  }
+  location.hash = page;
+}
+
+function buildChrome() {
+  const brand = el('img');
+  brand.alt = '';
+  brand.src = '/icon.png';
+  brand.addEventListener('error', () => document.querySelector('.brand-emblem').replaceChildren(icon('compass', 34)), { once: true });
+  document.querySelector('.brand-emblem').append(brand);
+  document.querySelector('.brand').addEventListener('click', () => {
+    if (currentPage === 'home' && document.body.classList.contains('drawer-open')) showDrawer(false);
+  });
+  document.querySelector('.local-mark').append(icon('archive', 20));
+  document.querySelector('.local-open').append(icon('external', 15));
+  const groups = [['工作台', ['home', 'news', 'shots', 'settings']], ['旅途记录', ['accounts', 'observations', 'events', 'dust']]];
+  for (const [label, entries] of groups) {
+    const group = el('div', 'nav-group');
+    const heading = el('p', 'nav-label', label);
+    group.append(heading);
+    for (const page of entries) {
+      const link = el('a', 'nav-link');
+      link.href = '#' + page;
+      link.dataset.page = page;
+      link.append(icon(page, 20), el('span', '', pages[page][0]));
+      link.addEventListener('click', () => {
+        if (page === currentPage && document.body.classList.contains('drawer-open')) showDrawer(false);
+      });
+      group.append(link);
+    }
+    byId('navigation').append(group);
+  }
+  const menu = byId('menu-toggle');
+  menu.append(icon('menu', 21));
+  menu.addEventListener('click', () => showDrawer(true));
+  byId('close-nav').append(icon('close', 19));
+  byId('close-nav').addEventListener('click', () => showDrawer(false));
+  byId('nav-scrim').addEventListener('click', () => showDrawer(false));
+  mediaNarrow.addEventListener('change', () => showDrawer(false, false));
+  document.addEventListener('keydown', event => {
+    if (!document.body.classList.contains('drawer-open')) return;
+    if (event.key === 'Escape') { showDrawer(false); return; }
+    if (event.key !== 'Tab') return;
+    const stops = byId('sidebar').querySelectorAll('a[href], button:not(:disabled)');
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+  document.querySelector('.skip-link').addEventListener('click', event => {
+    event.preventDefault();
+    byId('main').focus();
+    window.scrollTo({ top: 0 });
+  });
+  const dataButton = byId('open-data');
+  dataButton.addEventListener('click', () => busy(dataButton, () => api('folder.open', { target: 'data' })));
+  byId('account-switch').addEventListener('click', () => navigate('accounts'));
+  const today = new Date();
+  const date = el('time', '', new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(today));
+  date.dateTime = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, '0'), String(today.getDate()).padStart(2, '0')].join('-');
+  byId('today').append(icon('calendar', 16), date);
+  showDrawer(false, false);
+  updateChrome();
+}
+
+function renderPage(focus = true) {
+  const route = location.hash.slice(1);
+  currentPage = Object.hasOwn(pages, route) ? route : 'home';
+  updateVisibleState = null;
+  const host = el('div', 'view view-' + currentPage);
+  byId('page-content').replaceChildren(host);
+  byId('page-title').textContent = pages[currentPage][1];
+  document.title = pages[currentPage][1] + ' · 星原序曲';
+  for (const link of byId('navigation').querySelectorAll('[data-page]')) {
+    if (link.dataset.page === currentPage) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  showDrawer(false, false);
+  if (focus) { byId('page-title').focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
+  try {
+    if (currentPage === 'home') renderHome(host);
+    else if (currentPage === 'news') renderNews(host);
+    else if (currentPage === 'shots') renderShots(host);
+    else if (currentPage === 'settings') renderSettings(host);
+    else Promise.resolve(renderRecords(host, currentPage, api, { notify, navigate, refresh })).catch(error => {
+      if (host.isConnected) host.replaceChildren(note(errorText(error), 'error'));
+    });
+  } catch (error) { host.replaceChildren(note(errorText(error), 'error')); }
+}
+
+function newsData(force = false) {
+  const lifetime = newsCache?.stale || !newsCache?.items?.length ? 60000 : 15 * 60000;
+  if (!force && newsCache && Date.now() - newsCachedAt < lifetime) return Promise.resolve(newsCache);
+  if (newsRequest && (!force || newsRequest.force)) return newsRequest.promise;
+  const pending = { force };
+  pending.promise = api('news', { refresh: force }).then(value => {
+    if (newsRequest === pending) { newsCache = value; newsCachedAt = Date.now(); }
+    return value;
+  }).finally(() => { if (newsRequest === pending) newsRequest = null; });
+  newsRequest = pending;
+  return pending.promise;
+}
+
+function screenshots() {
+  if (shotRequest) return shotRequest;
+  shotRequest = api('screenshots').then(async rows => {
+    const items = (Array.isArray(rows) ? rows : [])
+      .filter(shot => shot && shot.id !== undefined && shot.id !== null && String(shot.id) !== '')
+      .sort((a, b) => (dateValue(b.modified)?.getTime() || 0) - (dateValue(a.modified)?.getTime() || 0));
+    const directoryIssue = items.length ? '' : (await readState(true))?.game?.issues?.screenshotDir;
+    return { items, directoryIssue };
+  }).finally(() => { shotRequest = null; });
+  return shotRequest;
+}
+
+function emptyAlbum(directoryIssue, compact = false) {
+  const title = directoryIssue ? '截图目录未就绪' : (compact ? '还没有截图' : '还没有游戏截图');
+  const detail = directoryIssue || (compact ? '游戏截图会出现在这里。' : '在游戏中拍摄后刷新，或指定已有的截图目录。');
+  const empty = emptyState('shots', title, detail, compact);
+  if (directoryIssue || !compact) {
+    empty.append(button('设置截图目录', 'folder', compact ? 'text-button' : 'btn btn-outline', () => gamePathFocus('screenshotDir')));
+  }
+  return empty;
+}
+
+function gamePathFocus(key) {
+  pendingPathFocus = key;
+  if (currentPage === 'settings') focusPath();
+  else navigate('settings');
+}
+function focusPath() {
+  if (!pendingPathFocus) return;
+  const input = byId('path-' + pendingPathFocus);
+  if (input) { input.focus(); pendingPathFocus = null; }
+}
+
+function launch(target, control) {
+  return busy(control, async () => {
+    const game = target === 'game';
+    const executable = game ? 'gameExe' : 'launcherExe';
+    const current = state?.game?.[executable] ? state : await readState(true);
+    if (!current?.game?.[executable]) {
+      notify(game ? '尚未定位游戏，请选择游戏安装目录。' : '尚未定位官方启动器，请选择其安装目录。', 'info');
+      gamePathFocus(game ? 'gameDir' : 'launcherDir');
+      return;
+    }
+    const result = await api('launch', { target });
+    notify(typeof result?.message === 'string' ? result.message : game ? '已启动游戏。' : '已打开官方启动器。');
+    await readState();
+  });
+}
+
+function quickCard(symbol, title, detail, action, tone, external = false) {
+  const card = button(null, null, 'quick-card quick-' + tone);
+  const mark = el('span', 'quick-mark');
+  mark.append(icon(symbol, 24));
+  const copy = el('span', 'quick-copy');
+  const subtitle = el('small', '', detail);
+  copy.append(el('strong', '', title), subtitle);
+  card.append(mark, copy, icon(external ? 'external' : 'chevron', 16));
+  card.addEventListener('click', () => busy(card, action));
+  return { card, subtitle };
+}
+
+function homePanel(title, page) {
+  const panel = el('section', 'panel home-panel');
+  const head = el('div', 'panel-heading');
+  const link = el('a', 'more-link');
+  link.href = '#' + page;
+  link.setAttribute('aria-label', '查看全部' + title);
+  link.append(el('span', '', '查看全部'), icon('chevron', 14));
+  head.append(el('h2', '', title), link);
+  const body = el('div', 'preview-body');
+  panel.append(head, body);
+  return { panel, body };
+}
+
+function renderHome(host) {
+  const hero = el('section', 'hero');
+  hero.setAttribute('aria-label', '游戏启动');
+  const art = el('img', 'hero-art');
+  art.alt = '';
+  art.fetchPriority = 'high';
+  const fallbackArt = '/hero.webp';
+  let artUrl;
+  const applyArt = url => {
+    if (artUrl === url) return;
+    artUrl = url;
+    art.hidden = false;
+    art.src = url;
+  };
+  art.addEventListener('error', () => {
+    if (art.getAttribute('src') !== fallbackArt) { art.src = fallbackArt; return; }
+    art.hidden = true;
+  });
+  applyArt(state?.game?.artAvailable ? '/api/media/hero' : fallbackArt);
+  const enlarge = iconButton('查看完整主视觉', 'magnify', () => {
+    if (art.hidden) { notify('当前无法读取主视觉。', 'error'); return; }
+    openViewer([{ name: '蓝色星原：旅谣', src: art.getAttribute('src') }], 0, '游戏主视觉');
+  }, 'hero-enlarge');
+  const content = el('div', 'hero-content');
+  const titleGroup = el('div', 'hero-heading');
+  const wordmark = el('div', 'game-wordmark');
+  const word = el('span', '', 'Azur Promilia');
+  word.lang = 'en';
+  wordmark.append(icon('sparkle', 13), word);
+  const heroTitle = el('h2', 'game-title');
+  heroTitle.append(document.createTextNode('蓝色星原'), el('span', 'game-subtitle', '：旅谣'));
+  const status = el('div', 'game-status');
+  const dot = el('span', 'status-light');
+  const statusText = el('span');
+  const version = el('span', 'game-version');
+  status.append(dot, statusText, version);
+  titleGroup.append(wordmark, heroTitle, status);
+  const actions = el('div', 'hero-actions');
+  const play = button('启动游戏', 'play', 'hero-play', () => launch('game', play));
+  const launcher = button('官方启动器', 'external', 'hero-launcher', () => launch('launcher', launcher));
+  actions.append(play, launcher);
+  content.append(titleGroup, actions);
+  hero.append(art, content, enlarge);
+  const shortcuts = el('div', 'quick-grid');
+  const quickShots = quickCard('shots', '截图库', '浏览游戏截图', () => navigate('shots'), 'jade');
+  const locations = quickCard('folder', '资源管理', '安装目录与备份', () => navigate('settings'), 'gold');
+  const worldMap = quickCard('map', '星原图志', '打开交互地图', () => openExternal(mapUrl), 'blue', true);
+  shortcuts.append(quickShots.card, locations.card, worldMap.card);
+  const previews = el('div', 'home-previews');
+  const news = homePanel('官方新闻', 'news');
+  const shots = homePanel('最近截图', 'shots');
+  news.body.append(loading('正在读取新闻…'));
+  shots.body.append(loading('正在读取截图…'));
+  previews.append(news.panel, shots.panel);
+  const sessions = el('section', 'panel session-panel');
+  sessions.hidden = true;
+  host.append(hero, shortcuts, previews, sessions);
+  const sync = () => {
+    const game = state?.game;
+    statusText.textContent = !state ? '正在读取安装状态…' : state.running ? '游戏运行中' : game?.gameExe ? '游戏已就绪' : '尚未定位游戏';
+    dot.classList.toggle('ready', Boolean(game?.gameExe || state?.running));
+    version.hidden = !game?.version;
+    version.textContent = game?.version ? '版本 ' + game.version : '';
+    play.disabled = Boolean(state?.running);
+    play.lastElementChild.textContent = state?.running ? '游戏运行中' : '启动游戏';
+    applyArt(game?.artAvailable ? '/api/media/hero' : fallbackArt);
+    renderSessions(sessions, state?.sessions);
+  };
+  updateVisibleState = sync;
+  sync();
+  newsData().then(data => {
+    if (!host.isConnected) return;
+    const items = (Array.isArray(data?.items) ? data.items : []).filter(item => item?.title).slice(0, 3);
+    news.body.replaceChildren();
+    if (!items.length) news.body.append(emptyState('news', '暂无官方新闻', data?.message || '可在新闻页刷新或查看官方来源。', true));
+    else {
+      if (data.stale) news.body.append(el('div', 'preview-cache', '当前显示缓存内容'));
+      for (const item of items) news.body.append(articleRow(item, true));
+    }
+  }).catch(error => { if (host.isConnected) news.body.replaceChildren(note(errorText(error), 'error')); });
+  screenshots().then(({ items, directoryIssue }) => {
+    if (!host.isConnected) return;
+    shots.body.replaceChildren();
+    if (!items.length) { shots.body.append(emptyAlbum(directoryIssue, true)); return; }
+    quickShots.subtitle.textContent = '共 ' + items.length + ' 张截图';
+    const strip = el('div', 'shot-strip');
+    for (let i = 0; i < Math.min(items.length, 2); i++) strip.append(shotTile(items, i, true));
+    shots.body.append(strip);
+  }).catch(error => { if (host.isConnected) shots.body.replaceChildren(note(errorText(error), 'error')); });
+}
+
+function renderSessions(host, rawSessions) {
+  const rows = (Array.isArray(rawSessions) ? rawSessions : []).filter(s => s && dateValue(s.start))
+    .sort((a, b) => dateValue(b.start) - dateValue(a.start)).slice(0, 4);
+  host.hidden = !rows.length;
+  if (!rows.length) return;
+  const head = el('div', 'panel-heading');
+  head.append(el('h2', '', '最近游玩'));
+  const list = el('ul', 'session-list');
+  for (const row of rows) {
+    const li = el('li');
+    const context = el('span', 'session-start');
+    context.append(icon('clock', 16), el('span', '', dateTime(row.start)));
+    li.append(context);
+    const name = accountName(row.account);
+    if (name) li.append(el('span', 'session-account', name));
+    const length = row.end ? durationText(row.duration) : state?.running ? '进行中' : '';
+    if (length) li.append(el('span', 'session-duration', length));
+    list.append(li);
+  }
+  host.replaceChildren(head, list);
+}
+
+function articleRow(item, compact = false) {
+  const url = externalUrl(item.url);
+  const row = el(url ? 'button' : 'div', 'article-row' + (compact ? ' compact-article' : ''));
+  if (url) {
+    row.type = 'button';
+    row.addEventListener('click', () => busy(row, () => openExternal(url)));
+  }
+  if (!compact && externalUrl(item.image)) {
+    const image = el('img', 'news-thumb');
+    image.src = externalUrl(item.image);
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.alt = '';
+    image.addEventListener('error', () => image.remove(), { once: true });
+    row.append(image);
+  }
+  const copy = el('span', 'article-copy');
+  const tag = item.category ? el('span', 'category-tag', item.category) : null;
+  const title = el('span', 'article-title', item.title);
+  title.title = String(item.title);
+  const day = dateValue(item.date);
+  const date = el('time', 'article-date', day ? (compact ? shortDate(day) : localDay.format(day)) : item.date || '');
+  if (day) date.dateTime = day.toISOString();
+  if (compact) {
+    if (tag) copy.append(tag);
+    copy.append(title);
+    row.append(copy);
+    if (date.textContent) row.append(date);
+  } else {
+    const meta = el('span', 'article-meta');
+    if (tag) meta.append(tag);
+    if (date.textContent) meta.append(date);
+    copy.append(meta, title);
+    row.append(copy);
+    if (url) row.append(icon('external', 17));
+  }
+  return row;
+}
+
+function renderNews(host) {
+  const panel = el('section', 'panel content-panel news-panel');
+  const toolbar = el('div', 'section-toolbar');
+  const source = el('div', 'toolbar-title');
+  source.append(icon('news', 22), el('h2', '', '新闻列表'));
+  const actions = el('div', 'button-row');
+  let sourceUrl = null;
+  const goSource = button('官方来源', 'external', 'btn btn-soft', () => busy(goSource, () => openExternal(sourceUrl)));
+  goSource.hidden = true;
+  const refreshNews = button('刷新', 'refresh', 'btn btn-outline', () => busy(refreshNews, () => load(true)));
+  actions.append(goSource, refreshNews);
+  toolbar.append(source, actions);
+  const status = el('div', 'news-status');
+  const filterBar = el('div', 'filter-bar');
+  filterBar.setAttribute('role', 'group');
+  filterBar.setAttribute('aria-label', '按新闻分类筛选');
+  const list = el('div', 'news-list');
+  panel.append(toolbar, status, filterBar, list);
+  host.append(panel);
+  let selected = '';
+  let rows = [];
+  let request = 0;
+  const filter = () => {
+    const matches = selected ? rows.filter(row => row.category === selected) : rows;
+    list.replaceChildren();
+    if (!matches.length) list.append(emptyState('news', '暂无官方新闻', '可刷新列表或打开官方来源。'));
+    else for (const item of matches) list.append(articleRow(item));
+    for (const chip of filterBar.children) chip.setAttribute('aria-pressed', String(chip.dataset.category === selected));
+  };
+  const load = async force => {
+    const active = ++request;
+    if (!rows.length) list.replaceChildren(loading('正在读取官方新闻…'));
+    refreshNews.setAttribute('aria-busy', 'true');
+    try {
+      const data = await newsData(force);
+      if (active !== request || !host.isConnected) return;
+      rows = (Array.isArray(data?.items) ? data.items : []).filter(row => row?.title);
+      sourceUrl = externalUrl(data?.sourceUrl);
+      goSource.hidden = !sourceUrl;
+      status.replaceChildren();
+      if (data?.stale || data?.message) {
+        const prefix = data?.stale && rows.length ? '正在显示上次保存的新闻。' : '';
+        status.append(note(prefix + (data.message || (prefix ? '' : '官方来源暂时无法更新。'))));
+      }
+      const updated = dateTime(data?.updatedAt);
+      if (updated && rows.length) status.append(el('p', 'updated', '更新于 ' + updated));
+      const categories = [...new Set(rows.map(row => row.category).filter(category => typeof category === 'string' && category))];
+      if (!categories.includes(selected)) selected = '';
+      filterBar.replaceChildren();
+      if (categories.length > 1) for (const category of ['', ...categories]) {
+        const chip = button(category || '全部', null, 'filter-chip', () => { selected = category; filter(); });
+        chip.dataset.category = category;
+        filterBar.append(chip);
+      }
+      filter();
+    } catch (error) {
+      if (active !== request || !host.isConnected) return;
+      status.replaceChildren(note(errorText(error), 'error'));
+      if (!rows.length) list.replaceChildren(emptyState('news', '新闻读取失败', '可使用右上方的刷新按钮重试。'));
+    } finally { if (active === request) refreshNews.removeAttribute('aria-busy'); }
+  };
+  load(false);
+}
+
+function shotUrl(id) { return '/api/media/shot/' + encodeURIComponent(String(id)); }
+
+function shotTile(items, index, compact = false) {
+  const shot = items[index];
+  const name = String(shot.name || '游戏截图');
+  const tile = button(null, null, 'shot-tile' + (compact ? ' compact-shot' : ''), () => openViewer(items, index, '截图大图'));
+  tile.setAttribute('aria-label', '查看大图：' + name);
+  const imageBox = el('span', 'shot-image');
+  const img = el('img');
+  img.src = shotUrl(shot.id);
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.addEventListener('error', () => {
+    const text = el('span', 'media-error', '图像读取失败');
+    text.prepend(icon('shots', 19));
+    imageBox.replaceChildren(text);
+  }, { once: true });
+  const zoom = el('span', 'shot-zoom');
+  zoom.append(icon('magnify', 16));
+  imageBox.append(img, zoom);
+  const copy = el('span', 'shot-copy');
+  const title = el('strong', '', name);
+  title.title = name;
+  copy.append(title);
+  const detail = [dateTime(shot.modified), compact ? '' : sizeText(shot.size)].filter(Boolean).join(' · ');
+  if (detail) copy.append(el('small', '', detail));
+  tile.append(imageBox, copy);
+  return tile;
+}
+
+function closeOnBackdrop(dialog) {
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const box = dialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+  });
+}
+
+function openViewer(items, start, label) {
+  if (!items[start]) return;
+  const dialog = el('dialog', 'viewer-dialog');
+  dialog.setAttribute('aria-label', label);
+  let index = start;
+  const head = el('div', 'viewer-head');
+  const names = el('div', 'viewer-caption');
+  const name = el('h2');
+  const meta = el('p');
+  names.append(name, meta);
+  const counter = el('span', 'viewer-counter');
+  const close = iconButton('关闭大图', 'close', () => dialog.close(), 'viewer-button');
+  head.append(names, counter, close);
+  const stage = el('div', 'viewer-stage');
+  const image = el('img', 'viewer-image');
+  const failed = el('div', 'viewer-failed', '图片读取失败，文件可能已经移动。');
+  const prev = iconButton('上一张', 'prev', () => show(index - 1), 'viewer-button viewer-prev');
+  const next = iconButton('下一张', 'chevron', () => show(index + 1), 'viewer-button viewer-next');
+  stage.append(image, failed, prev, next);
+  const footer = el('div', 'viewer-footer');
+  const result = el('div', 'viewer-result');
+  result.setAttribute('role', 'status');
+  const fileAction = (control, action) => {
+    const id = items[index].id;
+    const update = (message, error = false) => {
+      if (items[index].id !== id) return;
+      result.classList.toggle('is-error', error);
+      result.textContent = message;
+    };
+    return busy(control, async () => {
+      update('');
+      const saved = await api(action, { id });
+      if (action === 'shot.export' && saved?.saved) update('原图已保存。');
+    }, message => update(message, true));
+  };
+  const reveal = button('在文件夹中显示', 'folder', 'btn viewer-action', () => fileAction(reveal, 'shot.reveal'));
+  const exportShot = button('另存原图', 'download', 'btn viewer-action', () => fileAction(exportShot, 'shot.export'));
+  footer.append(result, reveal, exportShot);
+  dialog.append(head, stage, footer);
+  const show = value => {
+    if (value < 0 || value >= items.length) return;
+    index = value;
+    const shot = items[index];
+    name.textContent = shot.name || '游戏截图';
+    footer.hidden = shot.id === undefined || shot.id === null;
+    result.textContent = '';
+    meta.textContent = [dateTime(shot.modified), sizeText(shot.size)].filter(Boolean).join(' · ');
+    meta.hidden = !meta.textContent;
+    counter.hidden = items.length < 2;
+    counter.textContent = String(index + 1) + ' / ' + items.length;
+    prev.hidden = next.hidden = items.length < 2;
+    prev.disabled = index === 0;
+    next.disabled = index === items.length - 1;
+    image.alt = String(shot.name || label);
+    failed.hidden = true;
+    image.hidden = false;
+    image.src = shot.id !== undefined && shot.id !== null ? shotUrl(shot.id) : shot.src === '/api/media/hero' ? '/api/media/hero' : '/hero.webp';
+  };
+  image.addEventListener('error', () => { image.hidden = true; failed.hidden = false; });
+  dialog.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      show(index + (event.key === 'ArrowLeft' ? -1 : 1));
+    }
+  });
+  closeOnBackdrop(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  show(index);
+  dialog.showModal();
+  close.focus();
+}
+
+function renderShots(host) {
+  const panel = el('section', 'panel content-panel gallery-panel');
+  const toolbar = el('div', 'section-toolbar');
+  const title = el('div', 'toolbar-title');
+  const total = el('span', 'total');
+  title.append(icon('shots', 23), el('h2', '', '游戏截图'), total);
+  const buttons = el('div', 'button-row');
+  const open = button('打开目录', 'folder', 'btn btn-soft', () => busy(open, async () => {
+    if (state && !state.game?.screenshotDir) {
+      gamePathFocus('screenshotDir'); notify('请选择截图目录。', 'info'); return;
+    }
+    await api('folder.open', { target: 'screenshots' });
+  }));
+  const reload = button('刷新', 'refresh', 'btn btn-outline', () => busy(reload, load));
+  buttons.append(open, reload);
+  toolbar.append(title, buttons);
+  const find = el('label', 'search-field');
+  const query = el('input');
+  query.type = 'search';
+  query.placeholder = '搜索截图名称';
+  query.setAttribute('aria-label', '搜索截图名称');
+  find.append(icon('search', 17), query);
+  find.hidden = true;
+  const body = el('div', 'gallery-body');
+  let photos = [];
+  let directoryIssue;
+  let limit = 36;
+  const draw = () => {
+    const term = query.value.trim().toLocaleLowerCase();
+    const matches = term ? photos.filter(s => String(s.name || '').toLocaleLowerCase().includes(term)) : photos;
+    total.textContent = photos.length ? String(matches.length) + ' 张' : '';
+    body.replaceChildren();
+    if (!photos.length) { body.append(emptyAlbum(directoryIssue)); return; }
+    if (!matches.length) {
+      const empty = emptyState('shots', '没有匹配的截图', '可以尝试其他文件名。');
+      empty.append(button('清除搜索', 'close', 'btn btn-outline', () => {
+        query.value = ''; draw(); query.focus();
+      }));
+      body.append(empty);
+      return;
+    }
+    const grid = el('div', 'shot-grid');
+    for (let i = 0; i < Math.min(limit, matches.length); i++) grid.append(shotTile(matches, i));
+    body.append(grid);
+    if (matches.length > limit) {
+      const more = button('显示更多截图', null, 'btn btn-outline load-more', () => {
+        const previous = limit;
+        limit += 36; draw();
+        body.querySelectorAll('.shot-tile')[previous]?.focus();
+      });
+      body.append(more);
+    }
+  };
+  const load = async () => {
+    reload.setAttribute('aria-busy', 'true');
+    if (!photos.length) body.replaceChildren(loading('正在读取本地截图…'));
+    try {
+      const album = await screenshots();
+      if (!host.isConnected) return;
+      photos = album.items;
+      directoryIssue = album.directoryIssue;
+      find.hidden = !photos.length;
+      if (!photos.length) query.value = '';
+      draw();
+    } catch (error) {
+      if (host.isConnected) body.replaceChildren(note(errorText(error), 'error'));
+    } finally { reload.removeAttribute('aria-busy'); }
+  };
+  query.addEventListener('input', () => { limit = 36; draw(); });
+  panel.append(toolbar, find, body);
+  host.append(panel);
+  load();
+}
+
+function settingsSection(symbol, title, description) {
+  const panel = el('section', 'panel settings-section');
+  const head = el('div', 'settings-head');
+  const mark = el('span', 'feature-mark');
+  mark.append(icon(symbol, 22));
+  const text = el('div');
+  text.append(el('h2', '', title));
+  if (description) text.append(el('p', '', description));
+  head.append(mark, text);
+  panel.append(head);
+  return panel;
+}
+
+function confirmImport(fileName) {
+  return new Promise(resolve => {
+    const dialog = el('dialog', 'confirm-dialog');
+    dialog.setAttribute('aria-labelledby', 'restore-heading');
+    const head = el('div', 'confirm-head');
+    const mark = el('span', 'feature-mark confirm-mark');
+    mark.append(icon('archive', 22));
+    const title = el('h2', '', '恢复这份备份？');
+    title.id = 'restore-heading';
+    head.append(mark, title);
+    const file = el('p', 'confirm-file', fileName);
+    const detail = el('p', 'confirm-detail', '恢复后，当前设备的目录设置、账号、旅途记录和游玩时长都会替换为备份中的内容。');
+    const actions = el('div', 'dialog-actions');
+    const cancel = button('取消', null, 'btn btn-outline', () => dialog.close('cancel'));
+    const accept = button('确认恢复', 'upload', 'btn btn-primary', () => dialog.close('restore'));
+    actions.append(cancel, accept);
+    dialog.append(head, file, detail, actions);
+    dialog.addEventListener('close', () => { resolve(dialog.returnValue === 'restore'); dialog.remove(); }, { once: true });
+    closeOnBackdrop(dialog);
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  });
+}
+
+async function exportBackup() {
+  const backup = await api('backup.export');
+  const content = JSON.stringify(backup, null, 2);
+  const name = 'Promilia-Prelude-backup.json';
+  try {
+    const result = await api('file.export', { name, content });
+    if (result?.saved) notify('备份已保存。');
+  } catch (error) {
+    if (!/此版本没有这项操作|未知操作|不支持的操作|unknown action|unsupported action/i.test(errorText(error))) throw error;
+    const blobUrl = URL.createObjectURL(new Blob([content], { type: 'application/json;charset=utf-8' }));
+    const link = el('a');
+    link.href = blobUrl; link.download = name;
+    document.body.append(link); link.click(); link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+    notify('已请求下载备份。');
+  }
+}
+
+function installationPanel() {
+  const panel = settingsSection('locate', '安装检查', '检查游戏程序与本地资源。需要更新或修复时，可打开官方启动器。');
+  const operations = el('div', 'backup-actions');
+  const results = el('div', 'installation-results');
+  results.setAttribute('aria-live', 'polite');
+  const check = button('检查安装', 'locate', 'btn btn-outline', () => busy(check, async () => {
+    results.replaceChildren(loading('正在检查本地安装…'));
+    const data = await api('installation.check');
+    const summary = el('div', 'installation-summary');
+    const core = el('strong', '', data?.coreReady ? '核心文件已就绪' : '缺少必需文件');
+    summary.append(icon(data?.coreReady ? 'check' : 'warning', 17), core);
+    summary.classList.toggle('check-incomplete', !data?.coreReady);
+    if (typeof data?.freeBytes === 'number' && data.freeBytes >= 0) {
+      const free = data.freeBytes >= 1024 ** 3 ? (data.freeBytes / 1024 ** 3).toFixed(1) + ' GB' : sizeText(data.freeBytes);
+      summary.append(el('span', 'disk-space', '可用空间 ' + free));
+    }
+    const checks = el('ul', 'installation-list');
+    for (const item of Array.isArray(data?.items) ? data.items : []) {
+      const row = el('li');
+      const copy = el('div', 'check-copy');
+      copy.append(el('strong', '', item.name || '安装项'));
+      if (item.path) copy.append(el('code', '', item.path));
+      const status = item.available ? '已找到' : item.required ? '必需文件缺失' : '未找到可选文件';
+      row.append(copy, el('span', 'check-item-state' + (!item.available && item.required ? ' missing' : ''), status));
+      checks.append(row);
+    }
+    results.replaceChildren(summary, checks);
+  }, message => results.replaceChildren(note(message, 'error'))));
+  const launcher = button('官方启动器', 'external', 'btn btn-soft', () => launch('launcher', launcher));
+  operations.append(check, launcher);
+  panel.append(operations, results);
+  return panel;
+}
+
+function renderSettings(host) {
+  const directories = settingsSection('folder', '安装与资源目录', '留空时自动查找。手动选择目录后，点击保存设置。');
+  const form = el('form', 'path-form');
+  const fields = el('fieldset', 'path-fields');
+  const legend = el('legend', 'sr-only', '游戏、启动器和截图库目录');
+  fields.append(legend);
+  const fieldsByKey = new Map();
+  const dirty = new Set();
+  let saving = false;
+  const formResult = el('div', 'form-result');
+  const showFailure = message => formResult.replaceChildren(note(message, 'error'));
+  const save = button('保存设置', 'check', 'btn btn-primary');
+  save.type = 'submit';
+  const settingsKeys = pathFields.map(field => field.key);
+  const persist = async key => {
+    if (saving) return;
+    saving = true;
+    fields.disabled = true;
+    save.disabled = true;
+    save.setAttribute('aria-busy', 'true');
+    formResult.replaceChildren();
+    try {
+      const values = key ? { [key]: '' } : Object.fromEntries(settingsKeys.map(k => [k, fieldsByKey.get(k).input.value.trim()]));
+      await api('settings.save', values);
+      for (const k of (key ? [key] : settingsKeys)) dirty.delete(k);
+      const next = await readState();
+      if (key) {
+        const field = pathFields.find(f => f.key === key);
+        const found = next.game?.[key];
+        notify(found ? '已自动定位' + field.name + '。' : '暂未找到' + field.name + '，可使用浏览选择。', found ? 'success' : 'info');
+      } else notify('目录设置已保存。');
+    } catch (error) { showFailure(errorText(error)); }
+    finally { saving = false; fields.disabled = !state; save.disabled = !state; save.removeAttribute('aria-busy'); }
+  };
+  for (const field of pathFields) {
+    const row = el('div', 'path-row');
+    const head = el('div', 'path-row-head');
+    const label = el('label', 'path-label', field.name);
+    label.htmlFor = 'path-' + field.key;
+    const open = iconButton('打开' + field.name, 'external', () => busy(open, () => api('folder.open', { target: field.target }), showFailure), 'path-open');
+    head.append(label, open);
+    const controls = el('div', 'path-controls');
+    const input = el('input', 'path-input');
+    input.id = label.htmlFor;
+    input.name = field.key;
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = '自动查找，或输入绝对路径';
+    const resolved = el('div', 'path-resolved');
+    resolved.id = 'resolved-' + field.key;
+    input.setAttribute('aria-describedby', resolved.id);
+    const browse = button('浏览', 'folder', 'btn btn-outline', () => busy(browse, async () => {
+      const result = await api('folder.pick', { initial: input.value.trim() || state?.game?.[field.key] || '', title: '选择' + field.name });
+      if (result?.path) { input.value = result.path; dirty.add(field.key); formResult.replaceChildren(); input.focus(); }
+    }, showFailure));
+    browse.setAttribute('aria-label', '浏览并选择' + field.name);
+    const auto = button('自动定位', 'locate', 'btn btn-soft', () => persist(field.key));
+    auto.setAttribute('aria-label', '自动定位' + field.name);
+    input.addEventListener('input', () => { dirty.add(field.key); formResult.replaceChildren(); });
+    controls.append(input, browse, auto);
+    row.append(head, controls, resolved);
+    fields.append(row);
+    fieldsByKey.set(field.key, { input, resolved, open });
+  }
+  const formFooter = el('div', 'path-footer');
+  formFooter.append(save);
+  form.append(fields, formResult, formFooter);
+  form.addEventListener('submit', event => { event.preventDefault(); persist(null); });
+  directories.append(form);
+
+  const backups = settingsSection('archive', '数据与备份', '备份目录设置、账号和旅途记录，方便迁移到其他设备。');
+  const dataRow = el('div', 'storage-row');
+  const dataLabel = el('span', 'storage-label', '数据目录');
+  const dataPath = el('code', 'storage-path');
+  const openData = button('打开文件夹', 'folder', 'btn btn-outline', () => busy(openData, () => api('folder.open', { target: 'data' })));
+  dataRow.append(dataLabel, dataPath, openData);
+  const backupResult = el('div', 'backup-result');
+  const backupError = message => backupResult.replaceChildren(note(message, 'error'));
+  const backupActions = el('div', 'backup-actions');
+  const download = button('导出备份', 'download', 'btn btn-primary', () => busy(download, async () => {
+    backupResult.replaceChildren(); await exportBackup();
+  }, backupError));
+  const fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.json,application/json';
+  fileInput.hidden = true;
+  const restore = button('恢复备份', 'upload', 'btn btn-outline', () => {
+    if (restore.getAttribute('aria-busy') !== 'true') fileInput.click();
+  });
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    busy(restore, async () => {
+      backupResult.replaceChildren();
+      let backup;
+      try { backup = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); }
+      catch { throw new Error('无法读取 JSON 备份，请选择星原序曲导出的文件。'); }
+      if (!backup || typeof backup !== 'object' || Array.isArray(backup)) throw new Error('备份内容无效，请选择完整的 JSON 备份。');
+      if (!await confirmImport(file.name)) return;
+      await api('backup.import', { backup });
+      dirty.clear();
+      await readState();
+      notify('备份已恢复。');
+    }, backupError);
+  });
+  backupActions.append(download, restore, fileInput);
+  backups.append(dataRow, backupActions, backupResult);
+
+  const toolsPanel = settingsSection('map', '游戏工具');
+  const map = button(null, null, 'map-resource', () => busy(map, () => openExternal(mapUrl)));
+  const mapText = el('span');
+  mapText.append(el('strong', '', '星原图志'), el('small', '', '蓝色星原交互地图'));
+  map.append(mapText, icon('external', 19));
+  toolsPanel.append(map);
+  host.append(directories, installationPanel(), backups, toolsPanel);
+  const sync = () => {
+    fields.disabled = !state || saving;
+    save.disabled = !state || saving;
+    dataPath.textContent = state?.dataDir || '正在读取…';
+    for (const field of pathFields) {
+      const { input, resolved, open } = fieldsByKey.get(field.key);
+      if (!dirty.has(field.key)) input.value = state?.settings?.[field.key] || '';
+      const path = state?.game?.[field.key];
+      open.disabled = !path;
+      resolved.replaceChildren();
+      if (path) {
+        resolved.classList.add('located');
+        resolved.append(icon('check', 13), el('span', '', '当前使用'), el('code', '', path));
+      } else {
+        resolved.classList.remove('located');
+        const detail = state?.game?.issues?.[field.key];
+        resolved.append(icon('info', 13), el('span', '', detail || (state ? '尚未定位' + field.name : '正在读取目录…')));
+        if (field.key === 'screenshotDir' && state?.game?.screenshotExpectedDir) resolved.append(el('code', '', state.game.screenshotExpectedDir));
+      }
+    }
+    if (state && !saving) focusPath();
+  };
+  updateVisibleState = sync;
+  sync();
+}
+
+buildChrome();
+renderPage(false);
+readState().catch(() => {});
+window.addEventListener('hashchange', () => {
+  for (const dialog of document.querySelectorAll('dialog.viewer-dialog[open], dialog.confirm-dialog[open]')) dialog.close();
+  renderPage();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) readState().catch(() => {});
+});
+window.setInterval(() => {
+  if (!document.hidden && state?.running && currentPage === 'home') readState().catch(() => {});
+}, 15000);

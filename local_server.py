@@ -1,0 +1,211 @@
+"""A loopback-only HTTP bridge for the desktop window."""
+
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import game
+import native
+
+MAX_BODY = 64 * 1024 * 1024
+MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".webp": "image/webp",
+        ".avif": "image/avif", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def __init__(self, app, web_root):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.app = app
+        self.web_root = Path(web_root).resolve()
+        self.key = secrets.token_urlsafe(32)
+        self.authority = "127.0.0.1:" + str(self.server_port)
+        self.url = "http://" + self.authority
+        self.windows = {}
+        self.window_lock = threading.Lock()
+        self.last_change = time.monotonic()
+        self.had_window = False
+        self.desktop = None
+
+    def open_window(self):
+        with self.window_lock:
+            self.last_change = time.monotonic()
+            if self.desktop is not None and self.desktop.poll() is None:
+                native.focus_window(self.desktop.pid)
+                return
+            self.desktop = native.app_window(self.url, self.app.data_dir)
+            if self.desktop is not None:
+                threading.Thread(target=self.wait_for_desktop, args=(self.desktop,), daemon=True,
+                                 name="desktop-process").start()
+
+    def wait_for_desktop(self, process):
+        code = process.wait()
+        with self.window_lock:
+            if self.desktop is not process:
+                return
+            self.desktop = None
+            self.had_window = code == 0
+            self.last_change = time.monotonic()
+            if code != 0:
+                logging.warning("Native window exited with code %s, opening the default browser", code)
+                try:
+                    native.browser_window(self.url)
+                except OSError:
+                    logging.exception("Could not open the fallback browser")
+
+    def window_event(self, action, identifier):
+        if not isinstance(identifier, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", identifier):
+            raise ValueError("窗口标识无效。")
+        with self.window_lock:
+            self.last_change = time.monotonic()
+            self.had_window = True
+            if action == "window.close":
+                self.windows.pop(identifier, None)
+            else:
+                self.windows[identifier] = self.last_change
+
+    def watch_windows(self):
+        while True:
+            time.sleep(2)
+            now = time.monotonic()
+            with self.window_lock:
+                self.windows = {key: at for key, at in self.windows.items() if now - at < 900}
+                idle = self.desktop is None and not self.windows and now - self.last_change > (6 if self.had_window else 180)
+            if idle and not self.app.running():
+                self.shutdown()
+                return
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PromiliaPrelude"
+    sys_version = ""
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(30)
+
+    def log_message(self, format, *args):
+        pass
+
+    def headers_for(self, status, mime, size):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "img-src 'self' data: blob: https:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        self.end_headers()
+
+    def send_bytes(self, status, mime, value):
+        self.headers_for(status, mime, len(value))
+        if self.command != "HEAD":
+            self.wfile.write(value)
+
+    def send_json(self, status, value):
+        self.send_bytes(status, "application/json; charset=utf-8", json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+
+    def trusted_host(self):
+        if self.headers.get("Host") != self.server.authority:
+            self.send_json(403, {"ok": False, "error": "请求来自未知主机。"})
+            return False
+        return True
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self.trusted_host():
+            return
+        path = unquote(urlsplit(self.path).path)
+        if path == "/health":
+            self.send_json(200, {"app": "promilia-prelude", "pid": os.getpid()})
+            return
+        try:
+            if path in ("/", "/index.html"):
+                template = (self.server.web_root / "index.html").read_text(encoding="utf-8")
+                page = template.replace("__PRELUDE_KEY__", self.server.key).replace("</head>", '<script src="/lifecycle.js" defer></script></head>')
+                self.send_bytes(200, "text/html; charset=utf-8", page.encode())
+                return
+            if path.startswith("/api/media/"):
+                if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                    self.send_json(403, {"ok": False, "error": "此图片仅供本地窗口访问。"})
+                    return
+                kind, _, identifier = path.removeprefix("/api/media/").partition("/")
+                if kind not in ("hero", "shot"):
+                    raise FileNotFoundError
+                candidate = game.media_path(self.server.app.store.settings(), kind, identifier)
+                if not candidate:
+                    raise FileNotFoundError
+                file = Path(candidate)
+            else:
+                file = (self.server.web_root / path.lstrip("/")).resolve()
+                if not file.is_relative_to(self.server.web_root):
+                    raise FileNotFoundError
+            mime = MIME.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+            with file.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                self.headers_for(200, mime, size)
+                if self.command != "HEAD":
+                    shutil.copyfileobj(stream, self.wfile)
+        except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError):
+            self.send_json(404, {"ok": False, "error": "找不到该资源。"})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def do_POST(self):
+        if not self.trusted_host():
+            return
+        if self.path != "/api":
+            self.send_json(404, {"ok": False, "error": "找不到该操作。"})
+            return
+        if (self.headers.get("Origin") not in (None, self.server.url)
+                or not hmac.compare_digest(self.headers.get("X-Prelude-Key", "").encode(), self.server.key.encode())):
+            self.send_json(403, {"ok": False, "error": "窗口已失效，请重新打开星原序曲。"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"ok": False, "error": "请求格式必须为 JSON。"})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size < 1 or size > MAX_BODY:
+                self.send_json(413, {"ok": False, "error": "文件过大或为空，单次请求上限为 64 MiB。"})
+                return
+            request = json.loads(self.rfile.read(size))
+            if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+                raise ValueError("请求格式无效。")
+            action, payload = request["action"], request.get("payload", {})
+            if not isinstance(payload, dict):
+                raise ValueError("操作参数无效。")
+            if action == "window.open":
+                self.server.open_window()
+                data = {}
+            elif action in ("window.ping", "window.close"):
+                self.server.window_event(action, payload.get("id"))
+                data = {}
+            else:
+                data = self.server.app.handle(action, payload)
+            self.send_json(200, {"ok": True, "data": data})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except (ValueError, OSError, sqlite3.IntegrityError) as exc:
+            self.send_json(400, {"ok": False, "error": str(exc) or "操作未能完成。"})
+        except Exception:
+            logging.exception("Local interface action failed")
+            self.send_json(500, {"ok": False, "error": "操作未完成，请检查本地数据目录中的 prelude.log。"})

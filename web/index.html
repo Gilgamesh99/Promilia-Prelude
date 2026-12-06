@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f8f7f2">
+  <meta name="prelude-key" content="__PRELUDE_KEY__">
+  <title>星原序曲 · Promilia Prelude</title>
+  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./profile_views.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至主内容</a>
+  <div class="app-shell">
+    <aside class="rail" id="sidebar" aria-label="启动器侧栏" tabindex="-1">
+      <div class="rail-top">
+        <a class="brand" href="#home" aria-label="星原序曲首页">
+          <span class="brand-emblem" aria-hidden="true"></span>
+          <span class="brand-type"><strong>星原序曲</strong><small lang="en">Promilia Prelude</small></span>
+        </a>
+        <button class="icon-button close-nav" id="close-nav" type="button" aria-label="关闭导航"></button>
+      </div>
+      <nav class="navigation" id="navigation" aria-label="主导航"></nav>
+      <div class="rail-footer">
+        <button class="local-store" id="open-data" type="button" title="打开本地数据目录">
+          <span class="local-mark" aria-hidden="true"></span>
+          <span class="local-copy"><strong>本地工作区</strong><small id="app-version">数据目录</small></span>
+          <span class="local-open" aria-hidden="true"></span>
+        </button>
+      </div>
+    </aside>
+    <button class="nav-scrim" id="nav-scrim" type="button" tabindex="-1" aria-label="关闭导航" hidden></button>
+    <div class="canvas" id="canvas">
+      <main id="main" class="main" tabindex="-1" aria-labelledby="page-title">
+        <header class="topbar">
+          <div class="page-heading">
+            <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false"></button>
+            <h1 id="page-title" tabindex="-1">启程大厅</h1>
+          </div>
+          <div class="header-meta">
+            <span class="today" id="today"></span>
+            <button class="account-switch" id="account-switch" type="button" aria-label="管理账号" title="管理账号"></button>
+          </div>
+        </header>
+        <div id="service-error" class="service-error" hidden></div>
+        <div id="page-content"></div>
+        <noscript>请启用 JavaScript 以使用星原序曲启动器。</noscript>
+      </main>
+    </div>
+  </div>
+  <div class="toast-stack" id="toasts" aria-label="操作反馈"></div>
+</body>
+</html>

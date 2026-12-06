@@ -1,0 +1,176 @@
+"""Actions used by the desktop interface."""
+
+import logging
+import platform
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import game
+import native
+import news
+import records
+from desktop_store import DesktopStore, path_preferences
+
+VERSION = "1.0.0"
+
+
+class Application:
+    def __init__(self, data_dir):
+        self.data_dir = Path(data_dir)
+        self.store = DesktopStore(self.data_dir)
+        self.lock = threading.RLock()
+        self.process = None
+        self.discovery = None
+        self.discovery_time = 0
+
+    def installation(self, settings, refresh=False):
+        with self.lock:
+            if refresh or self.discovery is None or time.monotonic() - self.discovery_time > 15:
+                self.discovery = game.discover(settings)
+                self.discovery_time = time.monotonic()
+            return self.discovery
+
+    def active_account(self):
+        result = records.handle(self.data_dir, "accounts.list", {})
+        return next((a for a in result["accounts"] if a["id"] == result["activeId"]), None)
+
+    def running(self):
+        with self.lock:
+            return self.process is not None
+
+    def state(self, refresh=False):
+        settings = self.store.settings()
+        return {"version": VERSION, "platform": platform.system(), "settings": settings,
+                "dataDir": str(self.data_dir), "game": self.installation(settings, refresh),
+                "sessions": self.store.sessions(), "running": self.running(), "activeAccount": self.active_account()}
+
+    def watch(self, process, session):
+        try:
+            while True:
+                try:
+                    process.wait(timeout=12)
+                    break
+                except subprocess.TimeoutExpired:
+                    if session is not None:
+                        try:
+                            self.store.tick_session(session)
+                        except Exception:
+                            logging.exception("Play session heartbeat failed")
+        finally:
+            try:
+                if session is not None:
+                    self.store.tick_session(session, finished=True)
+            except Exception:
+                logging.exception("Could not finish play session")
+            finally:
+                with self.lock:
+                    self.process = None
+
+    def launch(self, target):
+        if target not in ("game", "launcher"):
+            raise ValueError("启动目标无效。")
+        with self.lock:
+            if target == "game" and self.running():
+                raise ValueError("游戏已在运行。")
+            settings = self.store.settings()
+            if target == "launcher":
+                game.launch(settings, target)
+                return {"target": target}
+            account = self.active_account() or {}
+            process = game.launch(settings, target)
+            self.process = process
+            result = {"target": target}
+            try:
+                session = self.store.start_session(account)
+            except Exception:
+                # The child is already running. Keep guarding it even if storage is unavailable.
+                logging.exception("Could not start play session")
+                session = None
+                result["message"] = "游戏已启动，本次游玩时间无法写入本地数据库。"
+            threading.Thread(target=self.watch, args=(process, session), daemon=True, name="game-session").start()
+            return result
+
+    def save_settings(self, payload):
+        values = path_preferences(payload)
+        with self.lock:
+            merged = self.store.settings() | values
+            detected = game.discover(merged)
+            for key, exe, label in (("gameDir", "gameExe", "游戏"), ("launcherDir", "launcherExe", "官方启动器")):
+                if values.get(key) and not detected.get(exe):
+                    raise ValueError("所选目录中找不到" + label + "程序。")
+            if values.get("screenshotDir") and not Path(values["screenshotDir"]).is_dir():
+                raise ValueError("所选截图目录不存在。")
+            self.store.update_settings(values)
+            self.discovery = None
+        return self.state()
+
+    def check_installation(self):
+        info = self.installation(self.store.settings(), refresh=True)
+        if not info.get("gameDir"):
+            raise ValueError("请先选择游戏目录，再检查安装。")
+        root = Path(info["gameDir"])
+        if not root.is_dir():
+            raise ValueError("游戏目录已移动或暂时不可用。")
+        files = (("游戏程序", "AzurPromilia.exe", True), ("Unity 运行库", "UnityPlayer.dll", True),
+                 ("游戏运行库", "GameAssembly.dll", True), ("版本索引", "_index/version", False))
+        items = [{"name": label, "path": str(root / relative), "available": (root / relative).is_file(),
+                  "required": required} for label, relative, required in files]
+        data = root / "AzurPromilia_Data"
+        for label, folder, required in (("随游戏安装的资源", "StreamingAssets", True), ("已下载的资源缓存", ".res", False)):
+            path = data / folder
+            items.append({"name": label, "path": str(path), "available": path.is_dir(), "required": required})
+        return {"items": items, "freeBytes": shutil.disk_usage(root).free,
+                "coreReady": all(item["available"] for item in items if item["required"])}
+
+    def handle(self, action, payload):
+        if action.startswith(("accounts.", "records.")):
+            return records.handle(self.data_dir, action, payload)
+        if action == "state":
+            return self.state(bool(payload.get("refresh")))
+        if action == "installation.check":
+            return self.check_installation()
+        if action == "settings.save":
+            return self.save_settings(payload)
+        if action == "launch":
+            return self.launch(payload.get("target"))
+        if action == "news":
+            return news.get_news(self.data_dir, bool(payload.get("refresh")))
+        if action == "screenshots":
+            return game.screenshots(self.store.settings())
+        if action in ("shot.export", "shot.reveal"):
+            identifier = payload.get("id")
+            if not isinstance(identifier, str):
+                raise ValueError("截图编号无效。")
+            file = game.media_path(self.store.settings(), "shot", identifier)
+            if not file:
+                raise ValueError("截图已移动或删除，请刷新图库。")
+            if action == "shot.export":
+                return {"saved": native.export_image(Path(file))}
+            native.reveal_image(Path(file))
+            return {}
+        if action == "folder.pick":
+            return {"path": native.pick_folder(payload.get("initial"), payload.get("title"))}
+        if action == "folder.open":
+            info = self.installation(self.store.settings())
+            folders = {"data": self.data_dir, "game": info.get("gameDir"), "launcher": info.get("launcherDir"),
+                       "screenshots": info.get("screenshotDir")}
+            native.open_folder(folders.get(payload.get("target")))
+            return {}
+        if action == "external.open":
+            native.open_external(payload.get("url"))
+            return {}
+        if action == "file.export":
+            return {"saved": native.export_file(payload.get("name"), payload.get("content"))}
+        if action == "backup.export":
+            return self.store.export()
+        if action == "backup.import":
+            with self.lock:
+                if self.running():
+                    raise ValueError("请先退出正在计时的游戏，然后恢复备份。")
+                self.store.restore(payload.get("backup"))
+                self.discovery = None
+            return {"restored": True}
+        raise ValueError("此版本没有这项操作。")

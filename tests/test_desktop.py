@@ -1,0 +1,202 @@
+"""Integration boundaries for backups, playtime and the localhost window."""
+
+import copy
+import json
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from application import Application
+from desktop_store import DesktopStore
+from local_server import LocalServer
+
+
+class DesktopTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.app = Application(self.root)
+
+    def test_backup_captures_settings_and_time_and_restores_atomically(self):
+        store = self.app.store
+        store.update_settings({"screenshotDir": str(self.root)})
+        session = store.start_session({"id": "example", "name": "旅人"})
+        store.tick_session(session, finished=True)
+        archive = store.export()
+        store.update_settings({"screenshotDir": ""})
+        store.restore(archive)
+        self.assertEqual(store.settings()["screenshotDir"], str(self.root))
+        self.assertEqual(store.sessions()[0]["account"], "旅人")
+        self.assertEqual(store.export()["records"], archive["records"])
+        bad = copy.deepcopy(archive)
+        bad["settings"]["screenshotDir"] = ""
+        bad["sessions"][0]["end"] = "broken"
+        with self.assertRaises(ValueError):
+            store.restore(bad)
+        self.assertEqual(store.settings(), archive["settings"])
+        self.assertEqual(store.sessions(), archive["sessions"])
+        def reject_after_write(db, records):
+            db.execute("DELETE FROM desktop_settings")
+            raise ValueError("invalid record")
+        with patch("records.restore_archive", side_effect=reject_after_write), self.assertRaises(ValueError):
+            store.restore(archive)
+        self.assertEqual(store.settings(), archive["settings"])
+
+    def test_installation_check_identifies_missing_components(self):
+        for name in ("AzurPromilia.exe", "UnityPlayer.dll", "GameAssembly.dll"):
+            (self.root / name).touch()
+        with patch.object(self.app, "installation", return_value={"gameDir": str(self.root)}):
+            report = self.app.handle("installation.check", {})
+            self.assertFalse(report["coreReady"])
+            data = self.root / "AzurPromilia_Data"
+            (data / "StreamingAssets").mkdir(parents=True)
+            report = self.app.handle("installation.check", {})
+            self.assertTrue(report["coreReady"])
+            cache = next(row for row in report["items"] if row["path"] == str(data / ".res"))
+            self.assertFalse(cache["available"])
+            self.assertFalse(cache["required"])
+            (data / ".res").mkdir()
+            refreshed = self.app.handle("installation.check", {})
+            self.assertTrue(next(row["available"] for row in refreshed["items"] if row["path"] == cache["path"]))
+
+    def test_shot_export_preserves_bytes_and_handles_cancel(self):
+        shot = self.root / "photo.png"
+        copy = self.root / "原图.png"
+        shot.write_bytes(b"picture bytes")
+        with patch("game.media_path", return_value=shot), patch("native._dialog", return_value=str(copy)):
+            self.assertTrue(self.app.handle("shot.export", {"id": "photo"})["saved"])
+        self.assertEqual(copy.read_bytes(), shot.read_bytes())
+        with patch("game.media_path", return_value=shot), patch("native._dialog", return_value=""):
+            self.assertFalse(self.app.handle("shot.export", {"id": "photo"})["saved"])
+        with patch("game.media_path", return_value=None), self.assertRaises(ValueError):
+            self.app.handle("shot.reveal", {"id": "missing"})
+
+    def test_reopen_interrupted_session(self):
+        self.app.store.start_session({})
+        recovered = DesktopStore(self.root)
+        row = recovered.sessions()[0]
+        self.assertIsNotNone(row["end"])
+        self.assertLessEqual(row["duration"], 2)
+
+    def test_duplicate_launch_and_restore_while_game_running(self):
+        finish = threading.Event()
+        class Process:
+            def wait(self, timeout):
+                if not finish.wait(timeout):
+                    raise subprocess.TimeoutExpired("game", timeout)
+                return 0
+        with patch("game.launch", return_value=Process()) as launch:
+            try:
+                self.app.handle("launch", {"target": "game"})
+                self.assertTrue(self.app.running())
+                with self.assertRaises(ValueError):
+                    self.app.handle("launch", {"target": "game"})
+                with self.assertRaises(ValueError):
+                    self.app.handle("backup.import", {"backup": self.app.store.export()})
+                self.assertEqual(launch.call_count, 1)
+            finally:
+                finish.set()
+                deadline = time.monotonic() + 4
+                while self.app.running() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+        self.assertFalse(self.app.running())
+        self.assertIsNotNone(self.app.store.sessions()[0]["end"])
+
+    def test_started_game_remains_tracked_after_storage_failure(self):
+        finished = threading.Event()
+        class Child:
+            def wait(self, timeout):
+                finished.wait(timeout)
+        with patch("game.launch", return_value=Child()), patch.object(self.app.store, "start_session", side_effect=OSError("disk full")):
+            try:
+                with self.assertLogs(level="ERROR"):
+                    result = self.app.launch("game")
+                self.assertIn("游戏已启动", result["message"])
+                self.assertTrue(self.app.running())
+                with self.assertRaises(ValueError):
+                    self.app.launch("game")
+            finally:
+                finished.set()
+        deadline = time.monotonic() + 4
+        while self.app.running() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.app.running())
+        self.assertEqual(self.app.store.sessions(), [])
+
+    def test_double_launch_reuses_native_window_and_close_releases_it(self):
+        from launcher import activate_existing
+
+        closed = threading.Event()
+        window = Mock(pid=123)
+        window.poll.side_effect = lambda: 0 if closed.is_set() else None
+        window.wait.side_effect = lambda: 0 if closed.wait(5) else 2
+        web = Path(__file__).resolve().parents[1] / "web"
+        with (LocalServer(self.app, web) as server,
+              patch("native.app_window", return_value=window) as start,
+              patch("native.focus_window") as focus, patch("native.browser_window") as fallback):
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                server.open_window()
+                activate_existing(server.url)
+                start.assert_called_once_with(server.url, self.root)
+                focus.assert_called_once_with(window.pid)
+                closed.set()
+                deadline = time.monotonic() + 3
+                while server.desktop is not None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertIsNone(server.desktop)
+                self.assertTrue(server.had_window)
+                fallback.assert_not_called()
+            finally:
+                closed.set()
+                server.shutdown()
+                worker.join(4)
+
+    def test_unavailable_native_runtime_falls_back_to_the_same_local_page(self):
+        opened = threading.Event()
+        failing = Mock()
+        failing.wait.return_value = 2
+        web = Path(__file__).resolve().parents[1] / "web"
+        with (LocalServer(self.app, web) as server, patch("native.app_window", return_value=failing),
+              patch("native.browser_window", side_effect=lambda url: opened.set()) as fallback,
+              self.assertLogs(level="WARNING")):
+            server.open_window()
+            self.assertTrue(opened.wait(3))
+            fallback.assert_called_once_with(server.url)
+            self.assertIsNone(server.desktop)
+
+    def test_loopback_api_and_bootstrap(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        with LocalServer(self.app, web) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                with opener.open(server.url, timeout=4) as response:
+                    page = response.read().decode()
+                    self.assertIn(server.key, page)
+                    self.assertIn("/lifecycle.js", page)
+                    self.assertNotIn("__PRELUDE_KEY__", page)
+                request = urllib.request.Request(server.url + "/api", data=b'{"action":"accounts.list"}',
+                    headers={"Content-Type": "application/json"})
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    opener.open(request, timeout=4)
+                self.assertEqual(caught.exception.code, 403)
+                request.add_header("X-Prelude-Key", server.key)
+                with opener.open(request, timeout=4) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                request.add_header("Origin", "https://example.org")
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    opener.open(request, timeout=4)
+                self.assertEqual(caught.exception.code, 403)
+            finally:
+                server.shutdown()
+                worker.join(4)
