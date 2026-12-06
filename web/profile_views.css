@@ -43,7 +43,8 @@
 .pr-records .pr-metric-label svg { color: var(--pr-sea); }
 .pr-records .pr-gold .pr-metric-label svg { color: var(--pr-gold); }
 .pr-records .pr-metric > strong { font: 560 clamp(1.45rem,2.3vw,2.05rem)/1.1 'Georgia','Times New Roman',serif; font-variant-numeric: tabular-nums; color: #224c4b; }
-.pr-records .pr-section-head { margin-top: 3px; flex-wrap: wrap; }
+.pr-records .pr-section-head { margin-top: 3px; padding: 10px 16px; border: 1px solid var(--pr-line); border-radius: 11px; background: var(--pr-panel); flex-wrap: wrap; }
+.pr-records { --pr-panel: #f9fbf5f0; }
 .pr-records .pr-account-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(255px,100%),1fr)); gap: 13px; }
 .pr-records .pr-account-card { display: flex; flex-direction: column; gap: 8px; padding: 18px; min-width: 0; }
 .pr-records .pr-current { border-color: #9bbcaf; box-shadow: inset 3px 0 0 #43847b; }

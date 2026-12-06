@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { renderRecords } from './profile_views.js';
+import { createBackgrounds, showDialog } from './backgrounds.js';
 
 const pages = {
   home: ['首页', '启程大厅'], news: ['新闻', '官方新闻'], shots: ['截图', '截图库'],
@@ -18,12 +19,14 @@ const mediaNarrow = window.matchMedia('(max-width: 740px)');
 let currentPage = 'home';
 let state = null;
 let stateRequest = 0;
+let lastStateCheck = 0;
 let updateVisibleState = null;
 let pendingPathFocus = null;
 let newsCache;
 let newsCachedAt = 0;
 let newsRequest;
 let shotRequest;
+const backgrounds = createBackgrounds({api, el, button, iconButton});
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -163,9 +166,11 @@ function updateChrome() {
 
 async function readState(rescan = false) {
   const request = ++stateRequest;
+  lastStateCheck = Date.now();
   try {
     const next = await api('state', rescan ? { refresh: true } : {});
     if (request === stateRequest) {
+      if (state && ['version', 'launcherVersion'].some(key => state.game?.[key] !== next.game?.[key])) backgrounds.refresh();
       state = next;
       byId('service-error').hidden = true;
       updateChrome();
@@ -221,7 +226,7 @@ function showDrawer(open, returnFocus = true) {
 }
 
 function navigate(page) {
-  if (!Object.hasOwn(pages, page)) return;
+  if (!Object.prototype.hasOwnProperty.call(pages, page)) return;
   if (location.hash === '#' + page) {
     if (document.body.classList.contains('drawer-open')) showDrawer(false);
     return;
@@ -263,7 +268,9 @@ function buildChrome() {
   byId('close-nav').append(icon('close', 19));
   byId('close-nav').addEventListener('click', () => showDrawer(false));
   byId('nav-scrim').addEventListener('click', () => showDrawer(false));
-  mediaNarrow.addEventListener('change', () => showDrawer(false, false));
+  const resizeDrawer = () => showDrawer(false, false);
+  if (mediaNarrow.addEventListener) mediaNarrow.addEventListener('change', resizeDrawer);
+  else mediaNarrow.addListener(resizeDrawer);
   document.addEventListener('keydown', event => {
     if (!document.body.classList.contains('drawer-open')) return;
     if (event.key === 'Escape') { showDrawer(false); return; }
@@ -292,7 +299,8 @@ function buildChrome() {
 
 function renderPage(focus = true) {
   const route = location.hash.slice(1);
-  currentPage = Object.hasOwn(pages, route) ? route : 'home';
+  currentPage = Object.prototype.hasOwnProperty.call(pages, route) ? route : 'home';
+  document.body.dataset.page = currentPage;
   updateVisibleState = null;
   const host = el('div', 'view view-' + currentPage);
   byId('page-content').replaceChildren(host);
@@ -405,32 +413,12 @@ function homePanel(title, page) {
 function renderHome(host) {
   const hero = el('section', 'hero');
   hero.setAttribute('aria-label', '游戏启动');
-  const art = el('img', 'hero-art');
-  art.alt = '';
-  art.fetchPriority = 'high';
-  const fallbackArt = '/hero.webp';
-  let artUrl;
-  const applyArt = url => {
-    if (artUrl === url) return;
-    artUrl = url;
-    art.hidden = false;
-    art.src = url;
-  };
-  art.addEventListener('error', () => {
-    if (art.getAttribute('src') !== fallbackArt) { art.src = fallbackArt; return; }
-    art.hidden = true;
-  });
-  applyArt(state?.game?.artAvailable ? '/api/media/hero' : fallbackArt);
-  const enlarge = iconButton('查看完整主视觉', 'magnify', () => {
-    if (art.hidden) { notify('当前无法读取主视觉。', 'error'); return; }
-    openViewer([{ name: '蓝色星原：旅谣', src: art.getAttribute('src') }], 0, '游戏主视觉');
-  }, 'hero-enlarge');
   const content = el('div', 'hero-content');
   const titleGroup = el('div', 'hero-heading');
   const wordmark = el('div', 'game-wordmark');
   const word = el('span', '', 'Azur Promilia');
   word.lang = 'en';
-  wordmark.append(icon('sparkle', 13), word);
+  wordmark.append(icon('sparkle', 15), word);
   const heroTitle = el('h2', 'game-title');
   heroTitle.append(document.createTextNode('蓝色星原'), el('span', 'game-subtitle', '：旅谣'));
   const status = el('div', 'game-status');
@@ -444,7 +432,11 @@ function renderHome(host) {
   const launcher = button('官方启动器', 'external', 'hero-launcher', () => launch('launcher', launcher));
   actions.append(play, launcher);
   content.append(titleGroup, actions);
-  hero.append(art, content, enlarge);
+  const mediaNote = el('p', 'hero-media-note');
+  mediaNote.dataset.backgroundNote = '';
+  mediaNote.setAttribute('role', 'status');
+  mediaNote.hidden = true;
+  hero.append(backgrounds.toolsBar(), content, mediaNote);
   const shortcuts = el('div', 'quick-grid');
   const quickShots = quickCard('shots', '截图库', '浏览游戏截图', () => navigate('shots'), 'jade');
   const locations = quickCard('folder', '资源管理', '安装目录与备份', () => navigate('settings'), 'gold');
@@ -467,7 +459,7 @@ function renderHome(host) {
     version.textContent = game?.version ? '版本 ' + game.version : '';
     play.disabled = Boolean(state?.running);
     play.lastElementChild.textContent = state?.running ? '游戏运行中' : '启动游戏';
-    applyArt(game?.artAvailable ? '/api/media/hero' : fallbackArt);
+    backgrounds.sync();
     renderSessions(sessions, state?.sessions);
   };
   updateVisibleState = sync;
@@ -701,7 +693,6 @@ function openViewer(items, start, label) {
     index = value;
     const shot = items[index];
     name.textContent = shot.name || '游戏截图';
-    footer.hidden = shot.id === undefined || shot.id === null;
     result.textContent = '';
     meta.textContent = [dateTime(shot.modified), sizeText(shot.size)].filter(Boolean).join(' · ');
     meta.hidden = !meta.textContent;
@@ -713,7 +704,7 @@ function openViewer(items, start, label) {
     image.alt = String(shot.name || label);
     failed.hidden = true;
     image.hidden = false;
-    image.src = shot.id !== undefined && shot.id !== null ? shotUrl(shot.id) : shot.src === '/api/media/hero' ? '/api/media/hero' : '/hero.webp';
+    image.src = shotUrl(shot.id);
   };
   image.addEventListener('error', () => { image.hidden = true; failed.hidden = false; });
   dialog.addEventListener('keydown', event => {
@@ -726,7 +717,7 @@ function openViewer(items, start, label) {
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
   show(index);
-  dialog.showModal();
+  showDialog(dialog);
   close.focus();
 }
 
@@ -837,7 +828,7 @@ function confirmImport(fileName) {
     dialog.addEventListener('close', () => { resolve(dialog.returnValue === 'restore'); dialog.remove(); }, { once: true });
     closeOnBackdrop(dialog);
     document.body.append(dialog);
-    dialog.showModal();
+    showDialog(dialog);
     cancel.focus();
   });
 }
@@ -918,6 +909,7 @@ function renderSettings(host) {
     try {
       const values = key ? { [key]: '' } : Object.fromEntries(settingsKeys.map(k => [k, fieldsByKey.get(k).input.value.trim()]));
       await api('settings.save', values);
+      if (key !== 'screenshotDir') backgrounds.refresh();
       for (const k of (key ? [key] : settingsKeys)) dirty.delete(k);
       const next = await readState();
       if (key) {
@@ -996,6 +988,7 @@ function renderSettings(host) {
       if (!backup || typeof backup !== 'object' || Array.isArray(backup)) throw new Error('备份内容无效，请选择完整的 JSON 备份。');
       if (!await confirmImport(file.name)) return;
       await api('backup.import', { backup });
+      backgrounds.refresh();
       dirty.clear();
       await readState();
       notify('备份已恢复。');
@@ -1010,7 +1003,13 @@ function renderSettings(host) {
   mapText.append(el('strong', '', '星原图志'), el('small', '', '蓝色星原交互地图'));
   map.append(mapText, icon('external', 19));
   toolsPanel.append(map);
-  host.append(directories, installationPanel(), backups, toolsPanel);
+  const wallpaper = settingsSection('shots', '游戏壁纸', '选择静态或动态背景，或跟随当前游戏版本。');
+  const choose = button('背景库', 'shots', 'btn btn-primary', () => backgrounds.openLibrary(choose));
+  choose.id = 'open-backgrounds-settings';
+  choose.setAttribute('aria-haspopup', 'dialog');
+  wallpaper.classList.add('wallpaper-settings');
+  wallpaper.append(choose);
+  host.append(wallpaper, directories, installationPanel(), backups, toolsPanel);
   const sync = () => {
     fields.disabled = !state || saving;
     save.disabled = !state || saving;
@@ -1039,14 +1038,16 @@ function renderSettings(host) {
 
 buildChrome();
 renderPage(false);
+backgrounds.load();
 readState().catch(() => {});
 window.addEventListener('hashchange', () => {
-  for (const dialog of document.querySelectorAll('dialog.viewer-dialog[open], dialog.confirm-dialog[open]')) dialog.close();
+  for (const dialog of document.querySelectorAll('dialog.viewer-dialog[open], dialog.confirm-dialog[open], dialog.background-library[open], dialog.background-preview[open]')) dialog.close();
   renderPage();
 });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) readState().catch(() => {});
 });
 window.setInterval(() => {
-  if (!document.hidden && state?.running && currentPage === 'home') readState().catch(() => {});
+  if (document.hidden || !state) return;
+  if ((state.running && currentPage === 'home') || Date.now() - lastStateCheck >= 120000) readState().catch(() => {});
 }, 15000);

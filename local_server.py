@@ -15,12 +15,33 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from backgrounds import valid_header
 import game
 import native
 
 MAX_BODY = 64 * 1024 * 1024
 MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".webp": "image/webp",
         ".avif": "image/avif", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
+def byte_range(value, size):
+    """Return an inclusive single byte range, or None for a full response."""
+    if value is None:
+        return None
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", value.strip(), re.I)
+    if not match or not any(match.groups()) or size == 0:
+        raise ValueError
+    first, last = match.groups()
+    if not first:
+        suffix = int(last)
+        if suffix == 0:
+            raise ValueError
+        return max(0, size - suffix), size - 1
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    if start > end:
+        raise ValueError
+    return start, end
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -100,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def headers_for(self, status, mime, size):
+    def headers_for(self, status, mime, size, extra=()):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(size))
@@ -110,7 +131,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "img-src 'self' data: blob: https:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                         "img-src 'self' data: blob: https:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        for name, value in extra:
+            self.send_header(name, value)
         self.end_headers()
 
     def send_bytes(self, status, mime, value):
@@ -130,6 +153,41 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def serve_background(self, identifier):
+        file, mime = self.server.app.background_file(identifier)
+        before = game._file(file)
+        if not before:
+            raise FileNotFoundError
+        with file.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if game._identity(opened) != game._identity(before) or not valid_header(stream.read(64), mime):
+                raise FileNotFoundError
+            stream.seek(0)
+            size = opened.st_size
+            headers = [("Accept-Ranges", "bytes")]
+            try:
+                requested = byte_range(self.headers.get("Range"), size)
+            except ValueError:
+                self.headers_for(416, mime, 0, headers + [("Content-Range", f"bytes */{size}")])
+                return
+            if requested is None:
+                self.headers_for(200, mime, size, headers)
+                if self.command != "HEAD":
+                    shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+                return
+            start, end = requested
+            count = end - start + 1
+            headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
+            self.headers_for(206, mime, count, headers)
+            if self.command != "HEAD":
+                stream.seek(start)
+                while count:
+                    block = stream.read(min(256 * 1024, count))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    count -= len(block)
+
     def do_GET(self):
         if not self.trusted_host():
             return
@@ -145,9 +203,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/media/"):
                 if self.headers.get("Sec-Fetch-Site") == "cross-site":
-                    self.send_json(403, {"ok": False, "error": "此图片仅供本地窗口访问。"})
+                    self.send_json(403, {"ok": False, "error": "此媒体仅供本地窗口访问。"})
                     return
                 kind, _, identifier = path.removeprefix("/api/media/").partition("/")
+                if kind == "background":
+                    self.serve_background(identifier)
+                    return
                 if kind not in ("hero", "shot"):
                     raise FileNotFoundError
                 candidate = game.media_path(self.server.app.store.settings(), kind, identifier)

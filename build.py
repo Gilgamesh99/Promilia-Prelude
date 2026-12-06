@@ -16,7 +16,7 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     native_host = build_window(root)
     assets = ("index.html", "app.js", "style.css", "lifecycle.js", "profile_views.js", "profile_views.css",
-              "icons.js", "icon.ico", "icon.png", "hero.webp")
+              "backgrounds.js", "backgrounds.css", "icons.js", "icon.ico", "icon.png")
     bundle = ["--add-data", str(native_host) + ":window_runtime", "--add-data", "LICENSE:."]
     for asset in assets:
         bundle.extend(["--add-data", "web/" + asset + ":web"])

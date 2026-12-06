@@ -8,19 +8,21 @@ import threading
 import time
 from pathlib import Path
 
+from backgrounds import BackgroundLibrary
 import game
 import native
 import news
 import records
 from desktop_store import DesktopStore, path_preferences
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 class Application:
     def __init__(self, data_dir):
         self.data_dir = Path(data_dir)
         self.store = DesktopStore(self.data_dir)
+        self.backgrounds = BackgroundLibrary(self.data_dir / "Backgrounds")
         self.lock = threading.RLock()
         self.process = None
         self.discovery = None
@@ -125,11 +127,37 @@ class Application:
         return {"items": items, "freeBytes": shutil.disk_usage(root).free,
                 "coreReady": all(item["available"] for item in items if item["required"])}
 
+    def background_catalog(self, refresh=False):
+        settings = self.store.settings()
+        installation = self.installation(settings, refresh)
+        return self.backgrounds.catalog(installation | {"artworkDir": settings["artworkDir"]}, refresh)
+
+    def background_file(self, identifier):
+        return self.backgrounds.media(self.background_catalog(), identifier)
+
     def handle(self, action, payload):
         if action.startswith(("accounts.", "records.")):
             return records.handle(self.data_dir, action, payload)
         if action == "state":
             return self.state(bool(payload.get("refresh")))
+        if action in ("backgrounds.list", "backgrounds.select", "backgrounds.folder"):
+            refresh = action == "backgrounds.list" and payload.get("refresh") is True
+            if action == "backgrounds.folder":
+                if payload.get("clear") is True:
+                    self.store.set_artwork_folder("")
+                    refresh = True
+                else:
+                    folder = native.pick_folder(self.store.settings()["artworkDir"], "关联已解包的游戏美术目录")
+                    if folder:
+                        self.store.set_artwork_folder(folder)
+                        refresh = True
+            rows = self.background_catalog(refresh)
+            if action == "backgrounds.select":
+                identifier = payload.get("id")
+                if not isinstance(identifier, str) or (identifier != "auto" and identifier not in rows):
+                    raise ValueError("这张背景暂不可用，请刷新背景库。")
+                self.store.set_background(identifier)
+            return self.backgrounds.describe(rows, self.store.background()) | {"folder": self.store.settings()["artworkDir"]}
         if action == "installation.check":
             return self.check_installation()
         if action == "settings.save":

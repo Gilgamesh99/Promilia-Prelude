@@ -1,5 +1,6 @@
 """Local preferences, play sessions and transactional JSON backups."""
 
+import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import records
 
-PATH_KEYS = ("gameDir", "launcherDir", "screenshotDir")
+PATH_KEYS = ("gameDir", "launcherDir", "screenshotDir", "artworkDir")
 BACKUP_FORMAT = "promilia-prelude/backup"
 
 
@@ -26,8 +27,16 @@ def path_preferences(values):
         value = value.strip().strip('"').strip()
         if value and not Path(value).is_absolute():
             raise ValueError("请选择完整的目录路径。")
+        if name == "artworkDir" and value and Path(value).parent == Path(value):
+            raise ValueError("请选择存放美术文件的子目录。")
         result[name] = value
     return result
+
+
+def background_preference(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}", value):
+        raise ValueError("背景编号无效。")
+    return value
 
 
 class DesktopStore:
@@ -74,6 +83,26 @@ class DesktopStore:
         with self.transaction(write=True) as db:
             self.write_settings(db, path_preferences(values))
 
+    @staticmethod
+    def saved_background(db):
+        row = db.execute("SELECT value FROM desktop_settings WHERE name = 'background'").fetchone()
+        return row[0] if row else "auto"
+
+    def background(self):
+        with self.transaction() as db:
+            return self.saved_background(db)
+
+    def set_background(self, identifier):
+        with self.transaction(write=True) as db:
+            self.write_settings(db, {"background": background_preference(identifier)})
+
+    def set_artwork_folder(self, folder):
+        values = path_preferences({"artworkDir": folder})
+        with self.transaction(write=True) as db:
+            if not folder and self.saved_background(db).startswith("local."):
+                values["background"] = "auto"
+            self.write_settings(db, values)
+
     def start_session(self, account):
         now = int(time.time())
         with self.transaction(write=True) as db:
@@ -111,13 +140,16 @@ class DesktopStore:
                     start = datetime.fromisoformat(entry["start"]).timestamp()
                     entry["end"] = iso_time(start + entry["duration"])
             return {"format": BACKUP_FORMAT, "version": 1, "exportedAt": iso_time(time.time()),
-                    "settings": self.preferences(db), "sessions": sessions, "records": records.export_archive(db)}
+                    "settings": self.preferences(db), "background": self.saved_background(db),
+                    "sessions": sessions, "records": records.export_archive(db)}
 
     def restore(self, archive):
         if (not isinstance(archive, dict) or archive.get("format") != BACKUP_FORMAT
                 or type(archive.get("version")) is not int or archive["version"] != 1):
             raise ValueError("请选择星原序曲导出的版本 1 完整备份。")
+        background = background_preference(archive.get("background", "auto"))
         prefs = path_preferences(archive.get("settings"))
+        prefs.setdefault("artworkDir", "")  # v1.0 backups contain the three installation paths.
         if set(prefs) != set(PATH_KEYS) or not isinstance(archive.get("records"), dict):
             raise ValueError("备份缺少目录设置或账号档案。")
         sessions = archive.get("sessions")
@@ -140,7 +172,7 @@ class DesktopStore:
                 raise ValueError("备份内的游玩时间或账号信息无效。") from exc
         with self.transaction(write=True) as db:
             records.restore_archive(db, archive["records"])
-            self.write_settings(db, prefs)
+            self.write_settings(db, prefs | {"background": background})
             db.execute("DELETE FROM play_sessions")
             db.executemany("""INSERT INTO play_sessions(started, last_seen, ended, account_id, account_name)
                 VALUES (?, ?, ?, ?, ?)""", restored_sessions)

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -32,11 +33,25 @@ internal sealed class PreludeWindow : Form
             Size = FitToScreen(1280, 850, scale, work);
         }
         Location = new Point(work.Left + (work.Width - Width) / 2, work.Top + (work.Height - Height) / 2);
-        BackColor = Color.FromArgb(248, 248, 242);
+        BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(17, 44, 53);
         browser.DefaultBackgroundColor = BackColor;
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
         Shown += Initialize;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        if (SystemInformation.HighContrast) return;
+        // Windows 10 supports the dark caption, and Windows 11 also accepts a custom caption color.
+        int enabled = 1;
+        DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int));
+        int color = ColorTranslator.ToWin32(Color.FromArgb(17, 44, 53));
+        DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
     }
 
     private static Size FitToScreen(int width, int height, float scale, Rectangle work)
