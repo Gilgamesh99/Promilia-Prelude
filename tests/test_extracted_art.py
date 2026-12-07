@@ -1,7 +1,6 @@
 """Local media discovery with real fixtures and bounded traversal. No external codecs required."""
 
 import base64
-import hashlib
 import io
 import os
 import struct
@@ -227,38 +226,18 @@ class ExtractedArtTests(unittest.TestCase):
         self.put("small.webm", webm.replace(b"\xb0\x82\x03\xc0", b"\xb0\x82\x01\x40", 1))
         self.assertEqual(self.rows(), [])
 
-    def test_square_map_requires_matching_dimensions_size_and_whole_file_digest(self):
-        square = sample("square.webp")
-
-        def tagged(tag):
-            # A harmless ancillary RIFF chunk gives two same-size files with different digests.
-            chunk = struct.pack("<4sI", b"TEST", len(tag)) + tag
-            return square[:4] + struct.pack("<I", len(square) + len(chunk) - 8) + square[8:] + chunk
-
-        original = tagged(b"1234")
-        matched = self.put("renamed.webp", original)
-        self.put("sprout-overview.webp", tagged(b"5678"))
-        self.put("unknown.webp", square)
-        self.put("other format.png", png(1024, 1024))
+    def test_square_images_are_skipped_and_the_original_files_are_preserved(self):
+        originals = {"cover.webp": sample("square.webp"), "cover.png": png(1024, 1024)}
+        for name, data in originals.items():
+            self.put(name, data)
+        timestamps = {name: (self.root / name).stat().st_mtime_ns for name in originals}
         self.assertEqual(self.rows(), [])
-        with patch.object(extracted_art, "_MAPS", {len(original): (hashlib.sha256(original).hexdigest(), "测试地图")}):
-            rows = self.rows()
-            self.assertEqual(len(rows), 1)
-            row = rows[0]
-            self.assertEqual((row["path"], row["title"], row["source"], row["automatic"]),
-                             (matched, "测试地图", "本机素材目录", False))
-            self.assertEqual(extracted_art.media_mime(matched), "image/webp")
-
-    @unittest.skipUnless(os.environ.get("PROMILIA_TEST_MAP_DIR"), "可指定包含三张原件的测试目录")
-    def test_player_supplied_original_map_exports(self):
-        root = Path(os.environ["PROMILIA_TEST_MAP_DIR"])
-        rows = extracted_art.artwork({"artworkDir": str(root)}, self.cache)
-        maps = {r["path"].name: r for r in rows if r.get("automatic") is False}
-        for name, title in (("sprout-overview.webp", "新芽山谷地图"), ("fleece-overview.webp", "弗利斯城邦地图"),
-                            ("charlulu-native.webp", "夏露露村地图")):
-            self.assertEqual((maps[name]["title"], maps[name]["source"], maps[name]["mime"]),
-                             (title, "本机素材目录", "image/webp"))
-        self.assertFalse(self.cache.exists())
+        for name, data in originals.items():
+            with self.subTest(name=name):
+                path = self.root / name
+                self.assertIsNone(extracted_art.media_mime(path))
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(path.stat().st_mtime_ns, timestamps[name])
 
     def test_extreme_dimensions_and_oversize_files_are_skipped_before_validation(self):
         for n, (width, height) in enumerate([(2**31, 1080), (8193, 540), (8000, 5000)]):
@@ -317,7 +296,7 @@ class ExtractedArtTests(unittest.TestCase):
             self.assertEqual(len(self.rows()), 3)
         self.assertEqual(len(seen), 3)
         with patch.object(extracted_art, "_MAX_CANDIDATES", 4), \
-             patch.object(extracted_art, "_inspect", return_value=None) as probe:
+             patch.object(extracted_art, "media_mime", return_value=None) as probe:
             self.assertEqual(self.rows(), [])
             self.assertEqual(probe.call_count, 4)
         with patch.object(extracted_art, "_MAX_ITEMS", 2):

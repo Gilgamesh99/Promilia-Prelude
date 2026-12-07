@@ -10,7 +10,7 @@
 
 1. 在 Windows 10 或 11 上双击下载的 `PromiliaPrelude.exe`。程序使用微软 WebView2 打开独立窗口，缺少运行时会在系统默认浏览器打开。发行包内含 Python 运行环境。
 2. 在「启程大厅」查看安装状态。需要调整时，到「资源与设置」选择游戏目录、官方启动器目录或截图目录。游戏目录中应有 `AzurPromilia.exe`。
-3. 点「启动游戏」开始游玩。需要下载、修复或更新游戏时，可从大厅打开官方启动器。
+3. 点「启动游戏」开始游玩。需要下载、修复或更新游戏时，点启动按钮右侧的箭头，选择「官方启动器」。这里也能打开游戏目录。
 4. 在大厅打开「背景库」，可以跟随当前版本，也可以选定一张原画或一段循环影像。
 5. 在「账号档案」创建本地档案，再到观测、活动或日渡尘影页登记或导入记录。账号档案也用于标记从星原序曲启动的游玩时长。游戏登录由官方客户端处理。
 
@@ -18,7 +18,7 @@
 
 | 页面 | 可进行的操作 |
 | --- | --- |
-| 启程大厅 | 查看游戏版本、切换全窗口背景、启动游戏或官方启动器、回顾游玩时长，进入星原图志互动地图。 |
+| 启程大厅 | 查看安装状态、启动游戏、打开官方启动器或游戏目录，切换背景、回顾新闻、截图和游玩时长。 |
 | 官方新闻 | 浏览官网资讯与活动动态、打开原文、刷新列表。官网列表暂不可用时使用游戏官方团队的 TapTap 动态，离线时显示上次成功获取的列表。 |
 | 截图库 | 自动定位或指定截图目录、按名称搜索、查看大图、通过方向键翻页、打开图片所在位置、另存原图。 |
 | 观测记录 | 按账号和卡池整理观测，识别已核对的角色和灵子，查看稀有度分布及上次五星后的已登记抽数。支持手动登记及星原档案室 `yoyo-data` v1 导入，支持 JSON 导出。 |
@@ -38,9 +38,15 @@
 | 官方启动器 | 从本机媒体缓存与当前安装版本的 Electron ASAR 读取主画面和更新页背景，相同画面在库中只出现一次。 |
 | 游戏本体 | 从本机 PC 安装读取可识别的横屏纹理和普通美术资源。已在游戏 `1.0.0.30` 验证 1250×780 的「剧情界面 · 灰阶渐影」，可手选为低干扰背景。 |
 | 游戏官网 | 可选公测 4K 海报与约 15 秒的 4K 循环影像、涂山小玉、源千代、阿比三张 4K 角色原画，以及 1920×1080 的文明地图。官网原件按需下载，已缓存的素材可以离线使用。[游戏官网](https://azurpromilia.manjuu.com/) |
-| 本机素材目录 | 使用「关联素材目录」选择已解包的目录。支持至少 960×540 的横向 PNG、JPEG、WebP、MP4 和 WebM。也能按文件指纹识别已核对的新芽山谷、弗利斯城邦、夏露露村三张 1024×1024 地图，供手动选用。取消关联后，原件仍在所选目录。 |
+| 本机素材目录 | 使用「关联素材目录」选择已解包的目录。支持至少 960×540 的横向 PNG、JPEG、WebP、MP4 和 WebM。取消关联后，原件仍在所选目录。 |
 
 动态背景静音循环，可以暂停。系统开启「减少动态效果」时会先显示静态画面，仍可手动播放。默认按窗口比例铺满，在大厅点放大按钮可看完整构图。启动器从原安装读取美术，解出的图像和下载的官网原件缓存到数据目录的 `Backgrounds` 子目录，关联目录中的图像和影片直接从原处打开。JSON 备份包含背景偏好和目录位置，换机后可以重新关联。
+
+## 界面与操作
+
+- **让出画面中心。** Starward 用 56 DIP 的导航栏和边缘渐变给原画留出空间。星原序曲将桌面导航收窄，标题与启动按钮靠近画面下沿，新闻和截图放在下方独立的阅读面板。[Starward 主视图](https://github.com/Scighost/Starward/blob/826a5de2c28cc7a0d9e2870c901c755ba8e7110c/src/Starward/Features/ViewHost/MainView.xaml) · [背景遮罩](https://github.com/Scighost/Starward/blob/826a5de2c28cc7a0d9e2870c901c755ba8e7110c/src/Starward/Features/Background/AppBackground.xaml)
+- **让颜色有分工。** Starward 会从背景取色并限制饱和度。星原序曲在原画或影片就绪时采样，把颜色用于导航选中标记与局部底色。启动按钮保持香槟金，正文使用固定的高对比度配色。[Starward 取色实现](https://github.com/Scighost/Starward/blob/826a5de2c28cc7a0d9e2870c901c755ba8e7110c/src/Starward/Features/Background/AccentColorHelper.cs)
+- **把反馈放在操作发生的位置。** Starward 的启动控件高 44 DIP，按钮底色过渡为 83 毫秒。星原序曲把定位、启动中和运行中状态放在同一个主按钮上。旁边的菜单支持方向键、Home、End 和 Esc。页面切换和背景淡入遵循系统的减少动态效果偏好。[Starward 启动控件](https://github.com/Scighost/Starward/blob/826a5de2c28cc7a0d9e2870c901c755ba8e7110c/src/Starward/Features/GameLauncher/StartGameButton.xaml) · [按钮视觉状态](https://github.com/Scighost/Starward/blob/826a5de2c28cc7a0d9e2870c901c755ba8e7110c/src/Starward/Features/GameLauncher/GameButtonStyle.xaml)
 
 ## 数据与迁移
 
@@ -82,4 +88,4 @@ Starward 采用 C#、WinUI 与 Windows App SDK，直接用 XAML 构建背景层�
 
 本项目代码以 MIT 许可发布。便携包附带的微软 WebView2 SDK 组件按微软随附的许可和声明分发。星轨应用图标为本项目绘制。游戏名称、商标、官方美术、视频和新闻素材的权利归原权利人所有。背景库从本机安装和官网读取作品，MIT 许可适用于启动器代码。[MIT 许可](LICENSE)
 
-启动器的工作方式参考了 Starward 的资源管理、截图、祈愿历史和游玩计时设计。星原图志提供独立的游戏探索地图入口。[Starward](https://github.com/Scighost/Starward) · [星原图志](https://github.com/Gilgamesh99/Azur_Promilia_Map) · [游戏官方网站](https://azurpromilia.manjuu.com/)
+启动器的资源管理、截图、观测记录和游玩计时参考了 Starward。游戏动态与美术来自《蓝色星原：旅谣》官方渠道。[Starward](https://github.com/Scighost/Starward) · [游戏官方网站](https://azurpromilia.manjuu.com/)

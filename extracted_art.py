@@ -1,9 +1,8 @@
-"""从玩家选定的已解包目录读取横屏壁纸。来源标记为「本机素材目录」。
+"""从玩家选定的目录读取横屏图片和视频。来源标记为「本机素材目录」。
 
 含根目录及其下 6 层，最多遍历 4096 个目录项、检查 256 个候选文件、收录 128 项。
 PNG/JPEG/WebP 最大 64 MiB，MP4/WebM 最大 512 MiB。宽 > 高，至少 960×540，
-单边最多 8192 像素，总像素最多 3600 万。三张已知的 1024×1024 地图只在文件指纹
-完全匹配时供手动选择。核对容器和地图文件字节，不解码像素或复制文件。
+单边最多 8192 像素，总像素最多 3600 万。以只读方式校验原文件的容器和画面尺寸。
 """
 
 from __future__ import annotations
@@ -26,14 +25,6 @@ _MAX_IMAGE = 64 * 1024 * 1024
 _MAX_VIDEO = 512 * 1024 * 1024
 _MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
           ".mp4": "video/mp4", ".webm": "video/webm"}
-
-# Original WebP exports of three CN Android 1.0.1 maps, resource revision 3292500.
-# Size prefilters ensure that unrelated square artwork never triggers an unbounded digest.
-_MAPS = {
-    967_560: ("529fec015dd041bf16ef5d879b053a727a2dbf942f7921df261f8faa30debc7c", "新芽山谷地图"),
-    1_102_186: ("5f01f2eb55f6333f72daad4ac8c69da03984770e7e5d3b0e1e7cbe24863c602c", "弗利斯城邦地图"),
-    987_312: ("b7099f8df55cf87d7418a33c226bbef65c4e3abb8c90ec8a4e1b360a03921e27", "夏露露村地图"),
-}
 
 
 def _landscape(width, height):
@@ -120,20 +111,13 @@ def _image(probe, ext, size):
         width, height, depth, color = struct.unpack(">IIBB", probe.at(16, 10))
         depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
         if depth not in depths.get(color, ()):
-            return False, None
+            return False
     elif ext == ".webp":
         width, height = _webp_size(probe, size)
     else:
         width, height = _jpeg_size(probe, size)
     probe.seek(0)
-    if _landscape(width, height):
-        return game._container(probe, ext, size), None
-    known = _MAPS.get(size) if ext == ".webp" and (width, height) == (1024, 1024) else None
-    if known and game._container(probe, ext, size):
-        probe.seek(0)
-        if hashlib.sha256(probe.stream.read(size)).hexdigest() == known[0]:
-            return True, known[1]
-    return False, None
+    return _landscape(width, height) and game._container(probe, ext, size)
 
 
 def _boxes(probe, start, end):
@@ -328,8 +312,8 @@ def video_mime(stream, ext: str, size: int) -> str | None:
         return None
 
 
-def _inspect(path: Path) -> tuple[str, str | None] | None:
-    """Return MIME and optional recognized map name for this open regular file."""
+def media_mime(path: Path) -> str | None:
+    """Return the MIME type of a verified local landscape image or video."""
     ext = path.suffix.lower()
     mime = _MIMES.get(ext)
     if not mime or game._local_path(str(path)) != path:
@@ -345,23 +329,16 @@ def _inspect(path: Path) -> tuple[str, str | None] | None:
             info = os.fstat(stream.fileno())
             if info.st_nlink != 1 or game._identity(info) != identity:
                 return None
-            map_name = None
             if mime.startswith("video/"):
                 valid = video_mime(stream, ext, info.st_size) is not None
             else:
-                valid, map_name = _image(_Probe(stream), ext, info.st_size)
+                valid = _image(_Probe(stream), ext, info.st_size)
             after = game._file(path, limit) if valid else None
             if after and game._identity(after) == identity and game._identity(os.fstat(stream.fileno())) == identity:
-                return mime, map_name
+                return mime
     except (OSError, ValueError, StopIteration, struct.error):
         pass
     return None
-
-
-def media_mime(path: Path) -> str | None:
-    """Verify a local wallpaper file and return its MIME for other artwork providers."""
-    result = _inspect(path)
-    return result[0] if result else None
 
 
 def _candidates(root):
@@ -401,18 +378,14 @@ def artwork(installation: dict, cache: Path) -> list[dict]:
     rows = []
     posters = {}
     for path in islice(_candidates(root), _MAX_CANDIDATES):
-        inspected = _inspect(path)
-        if inspected is None:
+        mime = media_mime(path)
+        if mime is None:
             continue
-        mime, map_name = inspected
         relative = path.relative_to(root).as_posix().encode("utf-8", errors="surrogatepass")
         identifier = "local." + hashlib.sha256(relative).hexdigest()
         kind = mime.split("/", 1)[0]
-        row = {"id": identifier, "title": map_name or path.stem, "kind": kind, "mime": mime,
-               "path": path, "source": "本机素材目录"}
-        if map_name:
-            row["automatic"] = False
-        rows.append(row)
+        rows.append({"id": identifier, "title": path.stem, "kind": kind, "mime": mime,
+                     "path": path, "source": "本机素材目录"})
         if kind == "image":
             posters.setdefault((path.parent, path.stem.casefold()), identifier)
         if len(rows) == _MAX_ITEMS:

@@ -7,8 +7,6 @@ const pages = {
   settings: ['资源与设置', '资源与设置'], accounts: ['账号', '账号'],
   observations: ['观测', '观测'], events: ['活动', '活动'], dust: ['日渡尘影', '日渡尘影']
 };
-const recordPages = new Set(['accounts', 'observations', 'events', 'dust']);
-const mapUrl = 'https://gilgamesh99.github.io/Azur_Promilia_Map/';
 const pathFields = [
   { key: 'gameDir', target: 'game', name: '游戏目录', icon: 'game' },
   { key: 'launcherDir', target: 'launcher', name: '官方启动器目录', icon: 'launcher' },
@@ -190,11 +188,6 @@ async function readState(rescan = false) {
   }
 }
 
-async function refresh() {
-  await readState();
-  if (recordPages.has(currentPage)) renderPage(false);
-}
-
 function loading(text) {
   const row = el('div', 'loading-row');
   row.setAttribute('role', 'status');
@@ -234,6 +227,15 @@ function navigate(page) {
   location.hash = page;
 }
 
+function positionNavIndicator() {
+  const nav = byId('navigation');
+  const selected = nav.querySelector('[aria-current="page"]');
+  if (!selected) return;
+  const box = selected.getBoundingClientRect();
+  const center = box.top - nav.getBoundingClientRect().top + box.height / 2;
+  nav.style.setProperty('--indicator-y', center + 'px');
+}
+
 function buildChrome() {
   const brand = el('img');
   brand.alt = '';
@@ -245,6 +247,10 @@ function buildChrome() {
   });
   document.querySelector('.local-mark').append(icon('archive', 20));
   document.querySelector('.local-open').append(icon('external', 15));
+  const nav = byId('navigation');
+  const indicator = el('span', 'nav-indicator');
+  indicator.setAttribute('aria-hidden', 'true');
+  nav.append(indicator);
   const groups = [['工作台', ['home', 'news', 'shots', 'settings']], ['旅途记录', ['accounts', 'observations', 'events', 'dust']]];
   for (const [label, entries] of groups) {
     const group = el('div', 'nav-group');
@@ -254,21 +260,44 @@ function buildChrome() {
       const link = el('a', 'nav-link');
       link.href = '#' + page;
       link.dataset.page = page;
+      link.title = pages[page][1];
       link.append(icon(page, 20), el('span', '', pages[page][0]));
       link.addEventListener('click', () => {
         if (page === currentPage && document.body.classList.contains('drawer-open')) showDrawer(false);
       });
       group.append(link);
     }
-    byId('navigation').append(group);
+    nav.append(group);
   }
+  nav.addEventListener('keydown', event => {
+    const link = event.target.closest('.nav-link');
+    if (!link || event.altKey || event.ctrlKey || event.metaKey) return;
+    const links = Array.from(nav.querySelectorAll('.nav-link'));
+    const index = links.indexOf(link);
+    let target;
+    switch (event.key) {
+      case 'ArrowDown': target = (index + 1) % links.length; break;
+      case 'ArrowUp': target = (index + links.length - 1) % links.length; break;
+      case 'Home': target = 0; break;
+      case 'End': target = links.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    links[target].focus();
+  });
+  new ResizeObserver(positionNavIndicator).observe(nav);
+  document.fonts.ready.then(positionNavIndicator);
   const menu = byId('menu-toggle');
   menu.append(icon('menu', 21));
   menu.addEventListener('click', () => showDrawer(true));
   byId('close-nav').append(icon('close', 19));
   byId('close-nav').addEventListener('click', () => showDrawer(false));
   byId('nav-scrim').addEventListener('click', () => showDrawer(false));
-  const resizeDrawer = () => showDrawer(false, false);
+  const resizeDrawer = () => {
+    const hidFocus = mediaNarrow.matches && byId('sidebar').contains(document.activeElement);
+    showDrawer(false, hidFocus);
+    positionNavIndicator();
+  };
   if (mediaNarrow.addEventListener) mediaNarrow.addEventListener('change', resizeDrawer);
   else mediaNarrow.addListener(resizeDrawer);
   document.addEventListener('keydown', event => {
@@ -299,10 +328,16 @@ function buildChrome() {
 
 function renderPage(focus = true) {
   const route = location.hash.slice(1);
+  const previous = currentPage;
   currentPage = Object.prototype.hasOwnProperty.call(pages, route) ? route : 'home';
   document.body.dataset.page = currentPage;
   updateVisibleState = null;
   const host = el('div', 'view view-' + currentPage);
+  if (focus && previous !== currentPage) {
+    const order = Object.keys(pages);
+    host.dataset.direction = order.indexOf(currentPage) < order.indexOf(previous) ? 'back' : 'forward';
+    host.classList.add('page-enter');
+  }
   byId('page-content').replaceChildren(host);
   byId('page-title').textContent = pages[currentPage][1];
   document.title = pages[currentPage][1] + ' · 星原序曲';
@@ -311,13 +346,14 @@ function renderPage(focus = true) {
     else link.removeAttribute('aria-current');
   }
   showDrawer(false, false);
+  positionNavIndicator();
   if (focus) { byId('page-title').focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
   try {
     if (currentPage === 'home') renderHome(host);
     else if (currentPage === 'news') renderNews(host);
     else if (currentPage === 'shots') renderShots(host);
     else if (currentPage === 'settings') renderSettings(host);
-    else Promise.resolve(renderRecords(host, currentPage, api, { notify, navigate, refresh })).catch(error => {
+    else Promise.resolve(renderRecords(host, currentPage, api, { notify, navigate, refresh: readState })).catch(error => {
       if (host.isConnected) host.replaceChildren(note(errorText(error), 'error'));
     });
   } catch (error) { host.replaceChildren(note(errorText(error), 'error')); }
@@ -385,16 +421,85 @@ function launch(target, control) {
   });
 }
 
-function quickCard(symbol, title, detail, action, tone, external = false) {
-  const card = button(null, null, 'quick-card quick-' + tone);
-  const mark = el('span', 'quick-mark');
-  mark.append(icon(symbol, 24));
-  const copy = el('span', 'quick-copy');
-  const subtitle = el('small', '', detail);
-  copy.append(el('strong', '', title), subtitle);
-  card.append(mark, copy, icon(external ? 'external' : 'chevron', 16));
-  card.addEventListener('click', () => busy(card, action));
-  return { card, subtitle };
+function launchSplit(play) {
+  const split = el('div', 'launch-split');
+  const toggle = iconButton('更多启动选项', 'down', () => menu.hidden ? openMenu() : closeMenu(true), 'launch-options');
+  const menu = el('div', 'launch-menu');
+  menu.id = 'launch-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', '启动选项');
+  menu.hidden = true;
+  toggle.setAttribute('aria-controls', menu.id);
+  toggle.setAttribute('aria-haspopup', 'menu');
+  toggle.setAttribute('aria-expanded', 'false');
+  const official = button('官方启动器', 'launcher', '', () => {
+    closeMenu(true);
+    launch('launcher', official);
+  });
+  const folder = button('打开游戏目录', 'folder', '', () => {
+    closeMenu(true);
+    if (state?.game?.gameDir) busy(folder, () => api('folder.open', {target: 'game'}));
+    else gamePathFocus('gameDir');
+  });
+  const items = [official, folder];
+  for (const item of items) {
+    item.setAttribute('role', 'menuitem');
+    item.tabIndex = -1;
+    menu.append(item);
+  }
+  const outside = event => {
+    if (split.contains(event.target)) return;
+    const clickedControl = event.target.closest('a[href], button, input, select, textarea, label, summary, [contenteditable="true"], [tabindex]:not([tabindex="-1"])');
+    const returnFocus = !clickedControl && menu.contains(document.activeElement);
+    closeMenu(false);
+    if (returnFocus) requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (toggle.isConnected && menu.hidden && (active === document.body || active === byId('main'))) toggle.focus({preventScroll: true});
+    });
+  };
+  const leave = () => closeMenu(false);
+  function closeMenu(restoreFocus) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    window.removeEventListener('hashchange', leave);
+    if (restoreFocus && toggle.isConnected) toggle.focus({preventScroll: true});
+  }
+  function openMenu(last = false) {
+    folder.lastElementChild.textContent = state?.game?.gameDir ? '打开游戏目录' : '定位游戏目录';
+    menu.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true);
+    window.addEventListener('hashchange', leave);
+    items[last ? items.length - 1 : 0].focus({preventScroll: true});
+  }
+  toggle.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      openMenu(event.key === 'ArrowUp');
+    }
+  });
+  menu.addEventListener('keydown', event => {
+    const index = items.indexOf(document.activeElement);
+    let next;
+    switch (event.key) {
+      case 'ArrowDown': next = (index + 1) % items.length; break;
+      case 'ArrowUp': next = (index + items.length - 1) % items.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = items.length - 1; break;
+      case 'Escape': event.preventDefault(); closeMenu(true); return;
+      case 'Tab': closeMenu(true); return;
+      default: return;
+    }
+    event.preventDefault();
+    items[next].focus();
+  });
+  split.addEventListener('focusout', event => {
+    if (!split.contains(event.relatedTarget)) closeMenu(false);
+  });
+  split.append(play, toggle, menu);
+  return split;
 }
 
 function homePanel(title, page) {
@@ -428,20 +533,22 @@ function renderHome(host) {
   status.append(dot, statusText, version);
   titleGroup.append(wordmark, heroTitle, status);
   const actions = el('div', 'hero-actions');
-  const play = button('启动游戏', 'play', 'hero-play', () => launch('game', play));
-  const launcher = button('官方启动器', 'external', 'hero-launcher', () => launch('launcher', launcher));
-  actions.append(play, launcher);
+  let starting = false;
+  const play = button('启动游戏', 'play', 'hero-play', async () => {
+    if (starting) return;
+    if (state && !state.game?.gameExe) { gamePathFocus('gameDir'); return; }
+    starting = true;
+    sync();
+    try { await launch('game', play); }
+    finally { starting = false; if (host.isConnected) sync(); }
+  });
+  actions.append(launchSplit(play));
   content.append(titleGroup, actions);
   const mediaNote = el('p', 'hero-media-note');
   mediaNote.dataset.backgroundNote = '';
   mediaNote.setAttribute('role', 'status');
   mediaNote.hidden = true;
   hero.append(backgrounds.toolsBar(), content, mediaNote);
-  const shortcuts = el('div', 'quick-grid');
-  const quickShots = quickCard('shots', '截图库', '浏览游戏截图', () => navigate('shots'), 'jade');
-  const locations = quickCard('folder', '资源管理', '安装目录与备份', () => navigate('settings'), 'gold');
-  const worldMap = quickCard('map', '星原图志', '打开交互地图', () => openExternal(mapUrl), 'blue', true);
-  shortcuts.append(quickShots.card, locations.card, worldMap.card);
   const previews = el('div', 'home-previews');
   const news = homePanel('官方新闻', 'news');
   const shots = homePanel('最近截图', 'shots');
@@ -450,15 +557,21 @@ function renderHome(host) {
   previews.append(news.panel, shots.panel);
   const sessions = el('section', 'panel session-panel');
   sessions.hidden = true;
-  host.append(hero, shortcuts, previews, sessions);
+  host.append(hero, previews, sessions);
   const sync = () => {
     const game = state?.game;
     statusText.textContent = !state ? '正在读取安装状态…' : state.running ? '游戏运行中' : game?.gameExe ? '游戏已就绪' : '尚未定位游戏';
     dot.classList.toggle('ready', Boolean(game?.gameExe || state?.running));
     version.hidden = !game?.version;
     version.textContent = game?.version ? '版本 ' + game.version : '';
-    play.disabled = Boolean(state?.running);
-    play.lastElementChild.textContent = state?.running ? '游戏运行中' : '启动游戏';
+    play.disabled = !state || Boolean(state.running);
+    const ready = Boolean(game?.gameExe);
+    const actionIcon = ready || !state ? 'play' : 'locate';
+    if (play.dataset.icon !== actionIcon) {
+      play.firstElementChild.replaceWith(icon(actionIcon, 18));
+      play.dataset.icon = actionIcon;
+    }
+    play.lastElementChild.textContent = state?.running ? '游戏运行中' : starting ? '正在启动…' : ready || !state ? '启动游戏' : '定位游戏';
     backgrounds.sync();
     renderSessions(sessions, state?.sessions);
   };
@@ -478,7 +591,6 @@ function renderHome(host) {
     if (!host.isConnected) return;
     shots.body.replaceChildren();
     if (!items.length) { shots.body.append(emptyAlbum(directoryIssue, true)); return; }
-    quickShots.subtitle.textContent = '共 ' + items.length + ' 张截图';
     const strip = el('div', 'shot-strip');
     for (let i = 0; i < Math.min(items.length, 2); i++) strip.append(shotTile(items, i, true));
     shots.body.append(strip);
@@ -997,19 +1109,13 @@ function renderSettings(host) {
   backupActions.append(download, restore, fileInput);
   backups.append(dataRow, backupActions, backupResult);
 
-  const toolsPanel = settingsSection('map', '游戏工具');
-  const map = button(null, null, 'map-resource', () => busy(map, () => openExternal(mapUrl)));
-  const mapText = el('span');
-  mapText.append(el('strong', '', '星原图志'), el('small', '', '蓝色星原交互地图'));
-  map.append(mapText, icon('external', 19));
-  toolsPanel.append(map);
   const wallpaper = settingsSection('shots', '游戏壁纸', '选择静态或动态背景，或跟随当前游戏版本。');
   const choose = button('背景库', 'shots', 'btn btn-primary', () => backgrounds.openLibrary(choose));
   choose.id = 'open-backgrounds-settings';
   choose.setAttribute('aria-haspopup', 'dialog');
   wallpaper.classList.add('wallpaper-settings');
   wallpaper.append(choose);
-  host.append(wallpaper, directories, installationPanel(), backups, toolsPanel);
+  host.append(wallpaper, directories, installationPanel(), backups);
   const sync = () => {
     fields.disabled = !state || saving;
     save.disabled = !state || saving;

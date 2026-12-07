@@ -15,7 +15,7 @@ import news
 import records
 from desktop_store import DesktopStore, path_preferences
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 
 class Application:

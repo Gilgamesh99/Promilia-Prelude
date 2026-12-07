@@ -34,6 +34,7 @@ export function showDialog(dialog) {
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('open', '');
   dialog.close = value => {
+    if (!dialog.hasAttribute('open')) return;
     dialog.returnValue = value || '';
     dialog.removeAttribute('open');
     shade.remove();
@@ -41,9 +42,10 @@ export function showDialog(dialog) {
   };
   shade.onclick = () => dialog.close();
   dialog.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); dialog.close(); }
+    if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); dialog.close(); }
     if (event.key !== 'Tab') return;
-    const stops = Array.from(dialog.querySelectorAll('button:not(:disabled), select:not(:disabled), [href], input:not(:disabled)')).filter(node => node.getClientRects().length);
+    const stops = Array.from(dialog.querySelectorAll('button:not(:disabled), select:not(:disabled), [href], input:not(:disabled)'))
+      .filter(node => node.tabIndex >= 0 && node.getClientRects().length);
     const first = stops[0], last = stops[stops.length - 1];
     if (event.shiftKey && document.activeElement === first && last) { event.preventDefault(); last.focus(); }
     if (!event.shiftKey && document.activeElement === last && first) { event.preventDefault(); first.focus(); }
@@ -55,7 +57,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let data = catalogue({items: []});
   let hasCatalogue = false;
-  let operation = '', request = null, requestError = '';
+  let operation = '', request = null, requestError = null, savingId = '';
   let current = null, pending = null, generation = 0;
   let intent = 'auto', autoplayBlocked = false, mediaNote = '';
   const failed = new Set();
@@ -79,8 +81,52 @@ export function createBackgrounds({api, el, button, iconButton}) {
     pending = null;
   }
 
+  function sceneHue(frame) {
+    if (!frame) return null;
+    // One small read of the decoded, same-origin frame. Use the dominant hue so opposing colors do not average to grey.
+    const sample = el('canvas');
+    sample.width = 16; sample.height = 9;
+    let pixels;
+    try {
+      const context = sample.getContext('2d', {willReadFrequently: true});
+      context.drawImage(frame, 0, 0, sample.width, sample.height);
+      pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+    } catch { return null; }
+    const buckets = Array.from({length: 12}, () => ({weight: 0, hueSum: 0}));
+    let visible = 0, colored = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 224) continue;
+      visible++;
+      const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+      const high = Math.max(r, g, b), low = Math.min(r, g, b), chroma = high - low;
+      if (high + low < 62 || high + low > 450 || chroma < 24) continue;
+      colored++;
+      let sector;
+      if (high === r) sector = (g - b) / chroma;
+      else if (high === g) sector = (b - r) / chroma + 2;
+      else sector = (r - g) / chroma + 4;
+      const hue = (sector * 60 + 360) % 360;
+      const bucket = buckets[Math.floor(hue / 30)];
+      const weight = Math.min(chroma, 96);
+      bucket.weight += weight;
+      bucket.hueSum += hue * weight;
+    }
+    if (colored < Math.max(5, visible * .18)) return null;
+    const dominant = buckets.reduce((best, bucket) => bucket.weight > best.weight ? bucket : best);
+    return Math.round(dominant.hueSum / dominant.weight) % 360;
+  }
+
   function display(item, node) {
     const previous = current;
+    const hue = sceneHue(node);
+    const palette = document.documentElement.style;
+    if (hue === null) {
+      palette.removeProperty('--scene-accent');
+      palette.removeProperty('--scene-tint');
+    } else {
+      palette.setProperty('--scene-accent', 'hsl(' + hue + ', 44%, 77%)');
+      palette.setProperty('--scene-tint', 'hsl(' + hue + ', 23%, 16%)');
+    }
     current = item ? {item, node} : null;
     stage.dataset.activeId = item ? item.id : '';
     stage.dataset.kind = item ? item.kind : 'gradient';
@@ -102,10 +148,25 @@ export function createBackgrounds({api, el, button, iconButton}) {
   }
 
   function playing() {
-    return current?.item.kind === 'video' && !current.node.paused;
+    return current?.item.kind === 'video' && current.item.id === data.activeId && !current.node.paused;
+  }
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function showMessage(node, text, error = false) {
+    node.hidden = !text;
+    node.dataset.tone = error ? 'error' : 'info';
+    setText(node, text);
+  }
+
+  function mediaStatus() {
+    return mediaNote || (pending ? '正在载入「' + pending.item.title + '」…' : '');
   }
 
   function sync() {
+    const focused = document.activeElement;
     const target = data.items.get(data.activeId);
     const pause = playing() || Boolean(pending?.item.kind === 'video' && intent !== 'pause' && !autoplayBlocked);
     for (const control of document.querySelectorAll('[data-background-play]')) {
@@ -113,17 +174,21 @@ export function createBackgrounds({api, el, button, iconButton}) {
       const label = pause ? '暂停动态背景' : '播放动态背景';
       control.title = label;
       control.setAttribute('aria-label', label);
-      control.setAttribute('aria-pressed', String(pause));
       control.classList.toggle('is-playing', pause);
     }
     for (const control of document.querySelectorAll('[data-background-view]')) control.disabled = !current;
-    const message = mediaNote || requestError;
     for (const note of document.querySelectorAll('[data-background-note]')) {
-      note.hidden = !message;
-      note.textContent = message;
+      showMessage(note, requestError?.message || mediaNote, Boolean(requestError || failed.has(data.activeId)));
     }
-    if (preview) preview.querySelector('.preview-title').textContent = current?.item.title || '纯色渐变';
+    if (preview) {
+      setText(preview.querySelector('.preview-title'), current?.item.title || '纯色渐变');
+      showMessage(preview.querySelector('.preview-note'), mediaStatus(), failed.has(data.activeId));
+    }
     if (redraw) redraw();
+    if (focused?.matches('[data-background-play], [data-background-view]') && (focused.hidden || focused.disabled)) {
+      const next = focused.parentElement?.querySelector('button:not([hidden]):not(:disabled)') || library?.querySelector('.background-library-head button');
+      next?.focus({preventScroll: true});
+    }
   }
 
   function reconcile() {
@@ -137,6 +202,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const token = generation;
     const target = data.items.get(data.activeId);
     const allowPlay = intent === 'play' || (intent === 'auto' && !motion.matches && !autoplayBlocked);
+    if (!allowPlay && current?.item.kind === 'video') current.node.pause();
     const video = target?.kind === 'video';
     const holdFrame = video && showing(target) && !failed.has(target.id);
     const images = Array.from(data.items.values()).filter(item => item.kind === 'image' && item.automatic);
@@ -195,7 +261,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
         sync();
         return;
       }
-      if (current?.item.kind === 'video') current.node.pause();
+      mediaNote = target && failed.has(target.id) ? '所选壁纸加载失败，正在载入备用背景…' : '';
       const isVideo = item.kind === 'video';
       const node = el(isVideo ? 'video' : 'img', 'wallpaper-media');
       if (isVideo) {
@@ -264,7 +330,8 @@ export function createBackgrounds({api, el, button, iconButton}) {
       return request;
     }
     operation = action === 'backgrounds.select' ? 'save' : action === 'backgrounds.folder' ? 'folder' : payload.refresh ? 'refresh' : 'load';
-    requestError = '';
+    savingId = operation === 'save' ? payload.id : '';
+    requestError = null;
     request = api(action, payload).then(value => {
       const next = catalogue(value);
       const changed = next.activeId !== data.activeId || next.selection !== data.selection;
@@ -275,10 +342,16 @@ export function createBackgrounds({api, el, button, iconButton}) {
       reconcile();
     }).catch(error => {
       const reason = operation === 'save' ? '背景选择未保存' : operation === 'folder' ? '素材目录未更新' : '背景库读取失败';
-      requestError = reason + '：' + (error?.message || '请重试。');
-    }).finally(() => { operation = ''; request = null; sync(); });
+      requestError = {operation, id: savingId, message: reason + '：' + (error?.message || '请重试。')};
+    }).finally(() => { operation = savingId = ''; request = null; sync(); });
     sync();
     return request;
+  }
+
+  function restoreFocus(control, fallback) {
+    const target = control?.isConnected ? control : control?.id && document.getElementById(control.id);
+    if (target && !target.disabled && target.getClientRects().length) target.focus({preventScroll: true});
+    else fallback?.focus({preventScroll: true});
   }
 
   function openPreview(control) {
@@ -287,30 +360,46 @@ export function createBackgrounds({api, el, button, iconButton}) {
     dialog.setAttribute('aria-label', '游戏主视觉');
     const bar = el('div', 'preview-bar');
     const close = iconButton('关闭大图', 'close', () => dialog.close(), 'wallpaper-action');
+    const note = el('p', 'hero-media-note preview-note');
+    note.setAttribute('role', 'status');
     bar.append(el('strong', 'preview-title', current.item.title), playbackButton(), close);
-    dialog.append(bar);
+    dialog.append(bar, note);
     document.body.append(dialog);
     preview = dialog;
+    const parent = control.closest('.background-library');
+    if (parent) parent.hidden = true;
     document.body.classList.add('viewing-wallpaper');
     dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
     dialog.addEventListener('close', () => {
       preview = null;
       dialog.remove();
       document.body.classList.remove('viewing-wallpaper');
-      if (control.isConnected) control.focus();
+      if (parent) parent.hidden = false;
+      const fallback = parent?.querySelector('.background-library-head button') || document.getElementById('open-backgrounds-home');
+      restoreFocus(control, fallback);
     }, {once: true});
     showDialog(dialog);
     sync();
     close.focus();
   }
 
+  function previewButton(extra = '') {
+    const view = iconButton('查看完整主视觉', 'magnify', () => openPreview(view), ('wallpaper-action ' + extra).trim());
+    view.dataset.backgroundView = '';
+    view.setAttribute('aria-haspopup', 'dialog');
+    view.disabled = !current;
+    return view;
+  }
+
   function toolsBar() {
     const bar = el('div', 'hero-tools');
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', '背景工具');
     const open = button('背景库', 'shots', 'wallpaper-action wallpaper-library-button', () => openLibrary(open));
     open.id = 'open-backgrounds-home';
     open.setAttribute('aria-haspopup', 'dialog');
-    const view = iconButton('查看完整主视觉', 'magnify', () => openPreview(view), 'wallpaper-action hero-enlarge');
-    view.dataset.backgroundView = '';
+    const view = previewButton('hero-enlarge');
+    view.id = 'view-background-home';
     bar.append(open, playbackButton(), view);
     return bar;
   }
@@ -330,113 +419,266 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const sample = el('div', 'background-sample');
     const canvas = el('canvas');
     canvas.width = 540; canvas.height = 360;
+    canvas.hidden = true;
     canvas.setAttribute('aria-hidden', 'true');
     const caption = el('div', 'background-caption');
     const active = el('strong');
     caption.append(el('small', '', '当前显示'), active);
-    sample.append(canvas, caption);
+    const sampleTools = el('div', 'background-sample-tools');
+    sampleTools.append(playbackButton(), previewButton());
+    sample.append(canvas, caption, sampleTools);
+    const mediaFeedback = el('p', 'background-media-note');
+    mediaFeedback.id = 'background-media-status';
+    mediaFeedback.setAttribute('role', 'status');
     const saved = el('p', 'background-saved');
+    const automatic = makeRow('auto');
     const directory = el('div', 'background-directory');
     const path = el('small', 'background-path');
-    const link = button('关联素材目录', 'folder', 'btn btn-outline', () => update('backgrounds.folder'));
-    const clear = button('取消关联', null, 'text-button', () => update('backgrounds.folder', {clear: true}));
+    const link = button('关联素材目录', 'folder', 'btn btn-outline', () => runCommand(link, 'backgrounds.folder'));
+    const clear = button('取消关联', null, 'text-button', () => runCommand(clear, 'backgrounds.folder', {clear: true}));
     directory.append(link, path, clear);
-    aside.append(sample, saved, directory);
+    aside.append(sample, saved, mediaFeedback, automatic.control, directory);
+
     const body = el('div', 'background-browser');
     const filters = el('div', 'background-filters');
+    const search = el('input', 'background-search');
+    search.type = 'search';
+    search.placeholder = '搜索背景';
+    search.setAttribute('aria-label', '搜索背景名称或来源');
     const source = el('select', 'background-source');
     source.setAttribute('aria-label', '背景来源');
-    const refresh = button('刷新', 'refresh', 'btn btn-outline', () => update('backgrounds.list', {refresh: true}));
+    const refresh = button('刷新', 'refresh', 'btn btn-outline', () => runCommand(refresh, 'backgrounds.list', {refresh: true}));
     refresh.setAttribute('aria-label', '刷新背景库');
-    filters.append(source, refresh);
+    filters.append(search, source, refresh);
     const types = el('div', 'background-types');
-    types.setAttribute('role', 'group'); types.setAttribute('aria-label', '背景类型');
+    types.setAttribute('role', 'toolbar');
+    types.setAttribute('aria-label', '背景类型');
+    const count = el('small', 'background-count');
+    count.setAttribute('role', 'status');
     const list = el('div', 'background-list');
+    list.id = 'background-candidates';
+    list.setAttribute('role', 'toolbar');
+    list.setAttribute('aria-label', '可选背景');
+    list.setAttribute('aria-orientation', 'vertical');
+    const empty = el('p', 'background-no-results', '没有符合筛选条件的背景。');
     const feedback = el('p', 'background-feedback');
+    feedback.id = 'background-request-status';
     feedback.setAttribute('role', 'status');
-    const more = button('显示更多', null, 'btn btn-outline background-more', () => { limit += 30; draw(); });
-    let kind = '', limit = 30, previousMedia = null;
-    for (const [value, text] of [['', '全部'], ['image', '静态'], ['video', '动态']]) {
-      const tab = button(text, null, 'background-type', () => { kind = value; limit = 30; draw(); });
+    const more = button('显示更多', null, 'btn btn-outline background-more', showMore);
+    const tabs = [];
+    for (const [value, label] of [['', '全部'], ['image', '静态'], ['video', '动态']]) {
+      const tab = button(label, null, 'background-type', () => { kind = value; filterChanged(); });
       tab.dataset.kind = value;
-      types.append(tab);
+      tabs.push(tab);
     }
-    source.onchange = () => { limit = 30; draw(); };
-    body.append(filters, types, feedback, list, more);
+    types.append(...tabs, count);
+    for (const control of [search, source, more, ...tabs]) control.setAttribute('aria-controls', list.id);
+    body.append(filters, types, feedback, list, empty, more);
     layout.append(aside, body);
     dialog.append(head, layout);
-    function row(item) {
-      const auto = !item;
-      const id = auto ? 'auto' : item.id;
-      const text = auto ? '自动版本图' : item.title;
-      const picked = id === data.selection;
-      const shown = !auto && id === current?.item.id;
+
+    const pageSize = 30;
+    let kind = '', limit = pageSize, cursor = '';
+    let catalogueItems = null, filtered = [], rows = new Map();
+    let previousMedia = null, previousFrame = -1;
+
+    async function runCommand(control, action, payload) {
+      if (operation) return;
+      control.setAttribute('aria-busy', 'true');
+      try { await update(action, payload); }
+      finally { control.removeAttribute('aria-busy'); }
+    }
+
+    function makeRow(id) {
       const control = button(null, null, 'background-item', () => {
-        if (!operation && (!picked || failed.size || requestError)) update('backgrounds.select', {id});
+        if (!operation && (id !== data.selection || failed.size || requestError)) update('backgrounds.select', {id});
       });
       control.dataset.backgroundId = id;
+      const glyph = el('span', 'background-glyph');
+      const copy = el('span', 'background-item-copy');
+      const name = el('strong');
+      const detail = el('small');
+      const state = el('span', 'background-row-state');
+      const mark = el('span', 'background-check');
+      mark.title = '已保存';
+      mark.append(icon('check', 16), el('span', 'sr-only', '已保存'));
+      copy.append(name, detail);
+      control.append(glyph, copy, state, mark);
+      return {control, glyph, name, detail, state, mark};
+    }
+
+    function updateRow(row, item) {
+      const {control, glyph, name, detail, state, mark} = row;
+      const type = item?.kind || 'auto';
+      if (control.dataset.kind !== type) {
+        control.dataset.kind = type;
+        glyph.replaceChildren(icon(type === 'auto' ? 'compass' : type === 'video' ? 'play' : 'shots', 20));
+      }
+      setText(name, item?.title || '自动版本图');
+      setText(detail, item ? item.source + ' · ' + kinds[type] : '跟随当前游戏版本');
+      const id = control.dataset.backgroundId;
+      const picked = id === data.selection;
+      const shown = id === current?.item.id;
+      const loadError = id === data.activeId && failed.has(id);
+      const saveError = id === requestError?.id;
+      let status = shown ? '显示中' : '';
+      if (saveError) status = '未保存';
+      else if (loadError) status = '加载失败';
+      else if (id === pending?.item.id) status = '载入中';
+      showMessage(state, status, saveError || loadError);
+      mark.hidden = !picked;
       control.dataset.active = String(shown);
       control.setAttribute('aria-pressed', String(picked));
-      control.setAttribute('aria-busy', String(operation === 'save' && document.activeElement?.dataset.backgroundId === id));
+      control.setAttribute('aria-busy', String(id === savingId));
       control.setAttribute('aria-disabled', String(Boolean(operation)));
-      const glyph = el('span', 'background-glyph');
-      glyph.append(icon(auto ? 'compass' : item.kind === 'video' ? 'play' : 'shots', 20));
-      const copy = el('span', 'background-item-copy');
-      copy.append(el('strong', '', text), el('small', '', auto ? '跟随当前游戏版本' : item.source + ' · ' + kinds[item.kind]));
-      control.append(glyph, copy);
-      if (shown) control.append(el('span', 'background-row-state', '显示中'));
-      if (picked) {
-        const mark = el('span', 'background-check');
-        mark.title = '已保存'; mark.append(icon('check', 16), el('span', 'sr-only', '已保存'));
-        control.append(mark);
-      }
-      return control;
+      if (id === savingId || saveError) control.setAttribute('aria-describedby', feedback.id);
+      else if (loadError || id === pending?.item.id) control.setAttribute('aria-describedby', mediaFeedback.id);
+      else control.removeAttribute('aria-describedby');
     }
+
+    function filterItems() {
+      const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      filtered = Array.from(data.items.values()).filter(item => {
+        if ((kind && kind !== item.kind) || (source.value && source.value !== item.source)) return false;
+        const name = (item.title + ' ' + item.source).toLowerCase();
+        return terms.every(term => name.includes(term));
+      });
+    }
+
+    function renderRows() {
+      const focused = document.activeElement;
+      const focusedId = list.contains(focused) && focused.dataset.backgroundId;
+      const next = new Map();
+      for (const item of filtered.slice(0, limit)) next.set(item.id, rows.get(item.id) || makeRow(item.id));
+      const visible = Array.from(next.values(), row => row.control);
+      const old = Array.from(rows.values(), row => row.control);
+      if (old.length !== visible.length || visible.some((node, index) => node !== old[index])) list.replaceChildren(...visible);
+      rows = next;
+      if (!rows.has(cursor)) cursor = [data.selection, current?.item.id, filtered[0]?.id].find(id => rows.has(id)) || '';
+      for (const [id, row] of rows) row.control.tabIndex = id === cursor ? 0 : -1;
+      more.hidden = filtered.length <= limit;
+      if ((focusedId && document.activeElement !== focused) || (focused === more && more.hidden)) {
+        (rows.get(focusedId)?.control || rows.get(cursor)?.control || search).focus({preventScroll: true});
+      }
+      empty.hidden = !data.items.size || Boolean(filtered.length);
+      count.hidden = !hasCatalogue;
+      setText(count, filtered.length + ' 项');
+      for (const tab of tabs) {
+        const selected = tab.dataset.kind === kind;
+        tab.tabIndex = selected ? 0 : -1;
+        tab.setAttribute('aria-pressed', String(selected));
+      }
+    }
+
+    function filterChanged() {
+      limit = pageSize;
+      filterItems();
+      renderRows();
+      draw();
+    }
+
+    function showMore() {
+      const firstNew = filtered[limit];
+      if (!firstNew) return;
+      limit += pageSize;
+      renderRows();
+      draw();
+      rows.get(firstNew.id).control.focus();
+    }
+
     function draw() {
-      const items = Array.from(data.items.values());
-      const sources = Array.from(new Set(items.map(item => item.source)));
-      if (source.options.length !== sources.length + 1 || sources.some((name, i) => source.options[i + 1].value !== name)) {
-        const choice = source.value;
-        source.replaceChildren(new Option('全部来源', ''));
-        for (const name of sources) source.add(new Option(name, name));
-        source.value = sources.includes(choice) ? choice : '';
+      if (catalogueItems !== data.items) {
+        catalogueItems = data.items;
+        const names = Array.from(new Set(Array.from(data.items.values(), item => item.source)));
+        const previous = source.value;
+        if (source.options.length !== names.length + 1 || names.some((name, i) => source.options[i + 1].value !== name)) {
+          source.replaceChildren(new Option('全部来源', ''));
+          for (const name of names) source.add(new Option(name, name));
+          source.value = names.includes(previous) ? previous : '';
+        }
+        filterItems();
+        renderRows();
       }
       const selected = data.items.get(data.selection);
-      const title = data.selection === 'auto' ? '自动版本图' : selected?.title || '上次选择的素材（暂缺）';
-      saved.textContent = hasCatalogue ? '已保存 · ' + title : '';
-      active.textContent = current?.item.title || (pending || (!hasCatalogue && operation) ? '正在载入背景…' : '纯色渐变');
-      // Copy the resident frame. Opening a list never downloads thumbnails or starts another player.
-      if (previousMedia !== current?.node) {
-        previousMedia = current?.node;
+      const savedTitle = data.selection === 'auto' ? '自动版本图' : selected?.title || '上次选择的素材（暂缺）';
+      setText(saved, hasCatalogue ? '已保存 · ' + savedTitle : '');
+      setText(active, current?.item.title || (pending || (!hasCatalogue && operation) ? '正在载入背景…' : '纯色渐变'));
+      // Only copy the resident frame, including the exact frame when playback is paused.
+      const frame = current?.node;
+      const pausedAt = frame?.tagName === 'VIDEO' && frame.paused ? frame.currentTime : -1;
+      if (previousMedia !== frame || (pausedAt >= 0 && pausedAt !== previousFrame)) {
+        previousMedia = frame;
         canvas.hidden = true;
-        if (previousMedia) {
-          const w = previousMedia.naturalWidth || previousMedia.videoWidth;
-          const h = previousMedia.naturalHeight || previousMedia.videoHeight;
-          if (w && h) {
-            const scale = Math.max(canvas.width / w, canvas.height / h);
-            try {
-              canvas.getContext('2d').drawImage(previousMedia, (canvas.width - w * scale) / 2, (canvas.height - h * scale) / 2, w * scale, h * scale);
-              canvas.hidden = false;
-            } catch { canvas.hidden = true; }
-          }
+        const width = frame?.naturalWidth || frame?.videoWidth;
+        const height = frame?.naturalHeight || frame?.videoHeight;
+        if (width && height) {
+          const scale = Math.max(canvas.width / width, canvas.height / height);
+          try {
+            canvas.getContext('2d').drawImage(frame, (canvas.width - width * scale) / 2, (canvas.height - height * scale) / 2, width * scale, height * scale);
+            canvas.hidden = false;
+          } catch { canvas.hidden = true; }
         }
       }
-      path.textContent = data.folder;
+      previousFrame = pausedAt;
+      showMessage(mediaFeedback, mediaStatus(), failed.has(data.activeId));
+      if (!data.folder && document.activeElement === clear) link.focus({preventScroll: true});
+      setText(path, data.folder);
       path.title = data.folder;
       path.hidden = clear.hidden = !data.folder;
-      refresh.disabled = link.disabled = clear.disabled = Boolean(operation);
-      for (const tab of types.children) tab.setAttribute('aria-pressed', String(tab.dataset.kind === kind));
-      const focusId = document.activeElement?.dataset.backgroundId;
-      const filtered = items.filter(item => (!kind || kind === item.kind) && (!source.value || item.source === source.value));
-      const rows = [row(null), ...filtered.slice(0, limit).map(row)];
-      list.replaceChildren(...rows);
-      if (focusId) rows.find(control => control.dataset.backgroundId === focusId)?.focus({preventScroll: true});
-      more.hidden = filtered.length <= limit;
-      const progress = {save:'正在保存选择…', folder:'正在更新素材目录…', refresh:'正在刷新背景库…', load:'正在读取背景库…'};
-      feedback.textContent = progress[operation] || requestError || mediaNote || (pending ? '正在载入背景…' : '');
-      feedback.hidden = !feedback.textContent;
-      if (!filtered.length && items.length) list.append(el('p', 'background-no-results', '此来源下暂无符合类型的背景。'));
+      for (const control of [refresh, link, clear]) control.setAttribute('aria-disabled', String(Boolean(operation)));
+      updateRow(automatic, null);
+      for (const [id, row] of rows) updateRow(row, data.items.get(id));
+      const act = operation || requestError?.operation;
+      const id = savingId || requestError?.id;
+      const row = id === 'auto' ? automatic : rows.get(id);
+      const anchor = row?.control || (act === 'folder' ? directory : types);
+      if (feedback.previousElementSibling !== anchor) anchor.after(feedback);
+      const progress = {save: '正在保存选择…', folder: '正在更新素材目录…', refresh: '正在刷新背景库…', load: '正在读取背景库…'};
+      showMessage(feedback, progress[operation] || requestError?.message || '', Boolean(requestError));
     }
+
+    types.onkeydown = event => {
+      const index = tabs.indexOf(event.target);
+      if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+      const position = {ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1}[event.key];
+      if (position === undefined) return;
+      event.preventDefault();
+      tabs[position].click();
+      tabs[position].focus();
+    };
+    search.oninput = filterChanged;
+    source.onchange = filterChanged;
+    search.onkeydown = event => {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Escape' && search.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        search.value = '';
+        filterChanged();
+      } else if (event.key === 'ArrowDown' && rows.size) {
+        event.preventDefault();
+        rows.get(cursor).control.focus();
+      }
+    };
+    list.addEventListener('focusin', event => {
+      const id = event.target.dataset.backgroundId;
+      if (!rows.has(id) || cursor === id) return;
+      const old = rows.get(cursor);
+      if (old) old.control.tabIndex = -1;
+      cursor = id;
+      rows.get(id).control.tabIndex = 0;
+    });
+    list.onkeydown = event => {
+      const id = event.target.dataset.backgroundId;
+      if (!rows.has(id) || event.altKey || event.ctrlKey || event.metaKey) return;
+      const order = Array.from(rows.keys());
+      const index = order.indexOf(id);
+      const position = {ArrowUp: Math.max(0, index - 1), ArrowDown: Math.min(index + 1, order.length - 1), Home: 0, End: order.length - 1}[event.key];
+      if (position === undefined) return;
+      event.preventDefault();
+      if (event.key === 'ArrowDown' && position === index && !more.hidden) showMore();
+      else rows.get(order[position]).control.focus();
+    };
     redraw = draw;
     dialog.addEventListener('click', event => {
       if (event.target !== dialog) return;
@@ -446,10 +688,10 @@ export function createBackgrounds({api, el, button, iconButton}) {
     dialog.addEventListener('close', () => {
       redraw = library = null;
       dialog.remove();
-      if (opener?.isConnected) opener.focus();
+      restoreFocus(opener);
     }, {once: true});
     document.body.append(dialog);
-    draw();
+    sync();
     showDialog(dialog);
     close.focus();
   }

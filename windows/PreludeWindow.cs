@@ -10,6 +10,7 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class PreludeWindow : Form
 {
     private const string Brand = "星原序曲 · Promilia Prelude";
+    private static readonly Color ShellColor = Color.FromArgb(29, 34, 48);
     private readonly Uri address;
     private readonly string profile;
     private readonly WebView2 browser = new WebView2();
@@ -33,7 +34,7 @@ internal sealed class PreludeWindow : Form
             Size = FitToScreen(1280, 850, scale, work);
         }
         Location = new Point(work.Left + (work.Width - Width) / 2, work.Top + (work.Height - Height) / 2);
-        BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(17, 44, 53);
+        BackColor = SystemInformation.HighContrast ? SystemColors.Window : ShellColor;
         browser.DefaultBackgroundColor = BackColor;
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
@@ -50,7 +51,7 @@ internal sealed class PreludeWindow : Form
         // Windows 10 supports the dark caption, and Windows 11 also accepts a custom caption color.
         int enabled = 1;
         DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int));
-        int color = ColorTranslator.ToWin32(Color.FromArgb(17, 44, 53));
+        int color = ColorTranslator.ToWin32(ShellColor);
         DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
     }
 
