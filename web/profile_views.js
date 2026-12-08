@@ -68,9 +68,12 @@ function emptyState(title, hint, glyph, actions = []) {
   return group('div', 'pr-empty', group('div', 'pr-compass', icon(glyph, 29)), el('h3', '', title),
     el('p', 'pr-muted', hint), group('div', 'pr-actions', ...actions));
 }
-function metric(label, value, glyph, tone = '') {
-  return group('div', 'pr-metric ' + tone,
-    group('div', 'pr-metric-label', icon(glyph, 16), el('span', '', label)), el('strong', '', value ?? '—'));
+const numbers = new Intl.NumberFormat('zh-CN');
+function metric(label, value, unit, emphasis = false) {
+  const text = typeof value === 'number' ? numbers.format(value) : value;
+  return group('div', 'pr-metric' + (emphasis ? ' pr-emphasis' : ''), el('dt', '', label),
+    group('dd', '', el('strong', value == null ? 'pr-missing' : '', text ?? '未登记'),
+      value != null && unit ? el('span', '', unit) : null));
 }
 // A refreshed row can move or disappear. Keep keyboard users at the same action or a neighbouring record.
 function replaceWithFocus(container, children, fallback) {
@@ -200,53 +203,82 @@ function compactCommunity(document, page) {
 
 function drawRange(minimum, maximum) {
   if (minimum == null && maximum == null) return '待核';
-  if (maximum == null) return '≥' + minimum;
-  if (minimum == null) return '≤' + maximum;
-  return minimum === maximum ? String(minimum) : minimum + '–' + maximum;
+  if (maximum == null) return '≥' + numbers.format(minimum);
+  if (minimum == null) return '≤' + numbers.format(maximum);
+  return minimum === maximum ? numbers.format(minimum) : numbers.format(minimum) + '–' + numbers.format(maximum);
 }
 
+// Both the daily and per-pool charts use the same scale for the known and possible portions.
+function rangeTrack(low, high, scale) {
+  const track = el('span', 'pr-range-track');
+  track.setAttribute('aria-hidden', 'true');
+  track.style.setProperty('--known', ((low ?? 0) / scale * 100) + '%');
+  track.style.setProperty('--possible', (high != null ? (high - (low ?? 0)) / scale * 100 : 0) + '%');
+  return track;
+}
+function rangeLegend(points) {
+  const bounded = points.some(p => p.drawsMax != null && p.drawsMax !== p.drawsMin);
+  const unbounded = points.some(p => p.drawsMax == null && p.drawsMin != null);
+  return group('div', 'pr-legend', el('span', 'pr-key-known', bounded || unbounded ? '已登记下限' : '已登记抽数'),
+    bounded ? el('span', 'pr-key-possible', '可能增加的抽数') : null,
+    unbounded ? el('span', '', '≥ 表示上限待核') : null);
+}
 function chart(stats) {
-  const largest = Math.max(1, ...stats.trend.map(point => point.drawsMin || 0));
-  const bars = el('div', 'pr-bars');
-  for (const point of stats.trend) {
-    const height = point.drawsMin ? Math.max(3, point.drawsMin / largest * 100) : 0;
-    const fill = el('span', 'pr-bar-fill');
-    fill.style.height = height + '%';
-    const count = drawRange(point.drawsMin, point.drawsMax);
-    const label = point.date + '，已登记观测 ' + count + ' 次';
-    const col = group('div', 'pr-bar', el('b', 'pr-bar-count', count), group('span', 'pr-bar-track', fill), el('span', 'pr-bar-date', point.date.slice(5)));
-    col.title = label;
-    col.setAttribute('aria-label', label);
-    bars.append(col);
+  const trend = stats.trend;
+  const figure = group('section', 'pr-chart', group('div', 'pr-chart-head', el('h3', '', '七日观测趋势'),
+    stats.latest ? el('span', 'pr-muted', '截至 ' + stats.latest) : null));
+  if (trend.some(p => p.drawsMin > 0 || p.drawsMax > 0)) {
+    const scale = Math.max(1, ...trend.map(p => p.drawsMax ?? p.drawsMin ?? 0));
+    const bars = el('ol', 'pr-bars');
+    for (const point of trend) {
+      const count = drawRange(point.drawsMin, point.drawsMax);
+      const date = el('time', 'pr-bar-date', point.date.slice(5));
+      date.dateTime = point.date;
+      const column = group('li', 'pr-bar', el('b', 'pr-bar-count', count), rangeTrack(point.drawsMin, point.drawsMax, scale), date);
+      column.title = point.date + '，已登记 ' + count + ' 抽';
+      bars.append(column);
+    }
+    figure.append(bars, rangeLegend(trend));
+  } else {
+    figure.append(el('p', 'pr-chart-empty', stats.latest ? '这七日没有可按日期统计的观测。' : '还没有日期可核对的观测。'));
   }
-  return group('section', 'pr-chart pr-panel', group('div', 'pr-chart-head', el('h3', '', '次数趋势'),
-    el('span', 'pr-muted', stats.latest ? '截至 ' + stats.latest + ' · 七日' : '近七日')), bars,
-    stats.trend.some(point => point.drawsMin !== point.drawsMax) ? el('p', 'pr-muted pr-chart-note', '柱高取已登记抽数下限。') : null,
-    stats.undatedBatches ? el('p', 'pr-muted pr-chart-note', stats.undatedBatches + ' 批日期待核，仅计入总览。') : null);
+  if (stats.undatedBatches) figure.append(el('p', 'pr-muted pr-chart-note', stats.undatedBatches + ' 批日期待核，已计入总览。'));
+  return figure;
+}
+
+// Keep one set of headings for desktop columns and their labels in a narrow window.
+function recordTable(label, headers, body) {
+  const head = el('tr');
+  for (const title of headers) {
+    const cell = el('th', '', title);
+    cell.scope = 'col';
+    head.append(cell);
+  }
+  for (const row of body.rows) {
+    for (const cell of row.cells) cell.dataset.label = headers[cell.cellIndex];
+  }
+  const table = group('table', 'pr-table', group('thead', '', head), body);
+  table.setAttribute('aria-label', label);
+  return table;
 }
 
 function poolHistory(analysis) {
-  const header = el('tr');
-  for (const label of ['观测池', '已登记抽数', '五星条目', '距最近五星的已登记抽数', '最近五星时间（北京）']) {
-    const cell = el('th', '', label);
-    cell.scope = 'col'; header.append(cell);
-  }
   const body = el('tbody');
+  const scale = analysis.pools.reduce((largest, p) => Math.max(largest, p.drawsMax ?? p.drawsMin ?? 0), 1);
   for (const pool of analysis.pools) {
-    const name = group('td', '', el('b', '', pool.pool), pool.poolType ? el('small', 'pr-pool-type', pool.poolType) : null);
+    const identity = [pool.poolType, pool.poolId && '池号 ' + pool.poolId].filter(Boolean).join(' · ');
+    const name = group('td', '', el('b', '', pool.pool), identity ? el('small', 'pr-pool-type', identity) : null);
     if (pool.note && pool.note !== analysis.note) {
       name.append(group('details', 'pr-pool-detail', el('summary', '', '计算依据'), el('p', '', pool.note)));
     }
+    const draws = group('div', 'pr-pool-draws', el('b', '', drawRange(pool.drawsMin, pool.drawsMax)), rangeTrack(pool.drawsMin, pool.drawsMax, scale));
     const since = pool.goldCount ? drawRange(pool.sinceGoldMin, pool.sinceGoldMax) : '尚无五星记录';
-    body.append(group('tr', '', name, el('td', '', drawRange(pool.drawsMin, pool.drawsMax)), el('td', '', pool.goldCount),
-      el('td', 'pr-since-gold', since), el('td', '', pool.goldCount ? displayTime(pool.lastGoldTime) : '—')));
+    body.append(group('tr', '', name, group('td', '', draws), el('td', '', numbers.format(pool.goldCount)),
+      el('td', '', since), el('td', '', pool.goldCount ? displayTime(pool.lastGoldTime) : '—')));
   }
-  const table = group('table', 'pr-table', group('thead', '', header), body);
-  table.setAttribute('aria-label', '各池五星履历');
-  const scroll = group('div', 'pr-table-scroll', table);
-  scroll.tabIndex = 0; scroll.setAttribute('role', 'region'); scroll.setAttribute('aria-label', '各池五星履历明细');
-  return group('section', 'pr-panel pr-pool-history', group('div', 'pr-history-head', el('h2', '', '各池五星履历')), scroll,
-    analysis.note ? el('p', 'pr-muted pr-pool-note', analysis.note) : null);
+  const headers = ['观测池', '已登记抽数', '五星条目', '距最近五星（抽）', '最近五星时间（北京）'];
+  return group('section', 'pr-pool-history', group('div', 'pr-history-head', el('h3', '', '各池五星履历'), rangeLegend(analysis.pools)),
+    recordTable('各池五星履历', headers, body), analysis.note ? el('p', 'pr-muted pr-pool-note', analysis.note) : null);
 }
 
 export async function renderRecords(host, page, api, context = {}) {
@@ -296,9 +328,25 @@ export async function renderRecords(host, page, api, context = {}) {
     if (live()) await load();
   }
   async function switchTo(id) {
-    await api('accounts.switch', {id});
-    query = ''; pool = ''; currentPage = 1;
-    await refresh(true);
+    if (content.inert) return;
+    const trigger = document.activeElement;
+    const restore = content.contains(trigger);
+    content.inert = true;
+    content.setAttribute('aria-busy', 'true');
+    try {
+      await api('accounts.switch', {id});
+      generation++;
+      query = ''; pool = ''; currentPage = 1;
+      await refresh(true);
+    } finally {
+      content.inert = false;
+      content.removeAttribute('aria-busy');
+      if (restore && live() && document.activeElement === document.body) {
+        const key = page === 'accounts' ? 'edit:' + id : 'account-picker';
+        const replacement = [...content.querySelectorAll('[data-pr-focus]')].find(node => node.dataset.prFocus === key);
+        (trigger.isConnected ? trigger : replacement || content.querySelector('.pr-empty button'))?.focus();
+      }
+    }
   }
   function makeEditor(row = null) {
     const current = owner;
@@ -440,12 +488,13 @@ export async function renderRecords(host, page, api, context = {}) {
         const result = page === 'accounts' ? await api('accounts.import', {document: doc}) :
           await api('records.import', {accountId: current.id, kind: page, document: doc, bindUid});
         if (!live()) return;
+        query = ''; pool = ''; currentPage = 1;
+        await refresh(page === 'accounts' || bindUid);
+        if (!live()) return;
         overlay.close();
         const unit = page === 'accounts' ? ' 个档案' : ' 条记录';
         const extra = page === 'accounts' ? '，新增关联记录 ' + result.recordsInserted + ' 条' : '';
         notify('新增 ' + result.inserted + unit + '，已有 ' + result.skipped + unit + extra);
-        query = ''; pool = ''; currentPage = 1;
-        await refresh(page === 'accounts' || bindUid);
       } catch (problem) { error.textContent = readable(problem); }
       finally { finish(); }
     };
@@ -453,70 +502,65 @@ export async function renderRecords(host, page, api, context = {}) {
   }
 
   function toolsBar() {
-    return group('div', 'pr-actions', action('导入', '', 'upload', makeImporter), action('导出', '', 'download', exportFile),
+    return group('div', 'pr-actions', action('导入', 'pr-transfer', 'upload', makeImporter), action('导出', 'pr-transfer', 'download', exportFile),
       action(config.add, 'pr-primary', null, makeEditor));
   }
   function accountPicker() {
     const picker = select(accounts.map(a => [a.id, accountName(a)]), owner.id);
     picker.dataset.prFocus = 'account-picker';
     picker.onchange = async () => {
-      if (picker.disabled) return;
-      const focused = document.activeElement === picker;
-      picker.disabled = true;
       try { await switchTo(picker.value); }
       catch (error) { picker.value = owner.id; if (live()) notify(readable(error), 'error'); }
-      finally {
-        picker.disabled = false;
-        if (focused && live() && document.activeElement === document.body) content.querySelector('.pr-picker select')?.focus();
-      }
     };
-    return group('div', 'pr-toolbar', group('label', 'pr-picker', icon('user', 19), el('span', '', '当前档案'), picker), toolsBar());
+    return group('label', 'pr-picker', el('span', '', '当前档案'), picker);
   }
-  function accountCard(account) {
+  function accountRow(account) {
     const selected = account.id === owner?.id;
     const actions = group('div', 'pr-card-actions', action('编辑', 'pr-link', null, () => makeEditor(account), 'edit:' + account.id),
       action('删除', 'pr-link pr-danger', null, () => remove(account), 'delete:' + account.id));
     if (!selected) actions.prepend(action('切换至此档案', 'pr-switch', null, () => switchTo(account.id), 'switch:' + account.id));
-    const countGrid = el('div', 'pr-account-counts');
+    const counts = el('dl', 'pr-account-counts');
     for (const [key, label] of [['observations', '观测'], ['events', '活动'], ['dust', '战绩']]) {
-      countGrid.append(group('div', '', el('b', '', account.counts[key]), el('span', '', label)));
+      counts.append(group('div', '', el('dt', '', label), el('dd', '', numbers.format(account.counts[key]))));
     }
-    const card = group('article', 'pr-account-card pr-panel' + (selected ? ' pr-current' : ''),
-      group('div', 'pr-card-top', el('span', 'pr-avatar', Array.from(account.name)[0]), selected ? tag('当前档案', 'pr-positive') : null),
-      el('h3', '', account.name), el('p', 'pr-account-id', [account.region, account.uid && 'UID ' + account.uid].filter(Boolean).join(' · ') || '本地档案'),
-      countGrid, account.note ? el('p', 'pr-note', account.note) : null, actions);
-    card.dataset.recordId = account.id;
-    return card;
+    const info = group('div', 'pr-account-info', group('div', 'pr-account-title', el('h3', '', account.name), selected ? tag('当前档案', 'pr-positive') : null),
+      el('p', 'pr-account-id', [account.region, account.uid && 'UID ' + account.uid].filter(Boolean).join(' · ') || '本地档案'),
+      account.note ? el('p', 'pr-note', account.note) : null);
+    const row = group('article', 'pr-account-row' + (selected ? ' pr-current' : ''), info, counts, actions);
+    row.dataset.recordId = account.id;
+    return row;
   }
   function accountsPage() {
     if (!accounts.length) {
-      return emptyState(config.empty, config.hint, 'accounts', [action(config.add, 'pr-primary', null, makeEditor), action('导入档案', '', 'upload', makeImporter)]);
+      return emptyState(config.empty, config.hint, 'accounts', [action(config.add, 'pr-primary', null, makeEditor), action('导入档案', '', 'upload', makeImporter, '导入')]);
     }
     const regions = new Set(accounts.map(a => a.region).filter(Boolean)).size;
-    const metrics = group('div', 'pr-metrics', metric('本机档案', accounts.length, 'accounts'), metric('已记录区服', regions, 'map'),
-      metric('关联记录', accounts.reduce((n, a) => n + accountCounts(a), 0), 'archive', 'pr-gold'));
-    return group('div', 'pr-content', metrics, group('div', 'pr-section-head', el('h2', '', config.list), toolsBar()),
-      group('div', 'pr-account-grid', ...accounts.map(accountCard)));
+    const metrics = group('dl', 'pr-metrics', metric('档案总数', accounts.length, '个', true), metric('已记录区服', regions, '个'),
+      metric('关联记录', accounts.reduce((n, a) => n + accountCounts(a), 0), '条'));
+    const list = group('div', 'pr-account-list', ...accounts.map(accountRow));
+    return group('div', 'pr-ledger', group('header', 'pr-toolbar', el('h2', '', config.list), toolsBar()), metrics, list);
   }
   function metricsPanel(stats) {
-    if (page === 'events') return group('div', 'pr-metrics', metric('登记活动', stats.total, 'calendar'),
-      metric('进行中', stats.statuses['进行中'] || 0, 'clock'), metric('已完成', stats.statuses['已完成'] || 0, 'check', 'pr-gold'));
-    if (page === 'dust') return group('div', 'pr-metrics', metric('挑战履历', stats.total, 'dust'),
-      metric('记录期数', stats.periods, 'calendar'), metric('最高记录分', stats.bestScore, 'sparkle', 'pr-gold'));
-    return group('div', 'pr-metrics', metric('已登记观测次数', drawRange(stats.drawsMin, stats.drawsMax), 'observations'),
-      metric('观测池', stats.pools.length, 'compass'), metric('五星条目', stats.analysis.pools.reduce((n, pool) => n + pool.goldCount, 0), 'sparkle', 'pr-gold'));
+    if (page === 'events') return group('dl', 'pr-metrics', metric('登记活动', stats.total, '个', true),
+      metric('进行中', stats.statuses['进行中'] || 0, '个'), metric('已完成', stats.statuses['已完成'] || 0, '个'));
+    if (page === 'dust') return group('dl', 'pr-metrics', metric('挑战履历', stats.total, '条', true),
+      metric('记录期数', stats.periods, '期'), metric('最高记录分', stats.bestScore, '分'));
+    return group('dl', 'pr-metrics', metric('已登记观测', drawRange(stats.drawsMin, stats.drawsMax), '抽', true),
+      metric('观测池', stats.analysis.pools.length, '个'), metric('五星条目', stats.analysis.pools.reduce((n, p) => n + p.goldCount, 0), '条'));
   }
   function observationAnalysis(stats) {
-    const bars = Object.entries(stats.rarities).sort(([a], [b]) => (Number(b) || 0) - (Number(a) || 0));
-    const distribution = el('div', 'pr-distribution');
-    for (const [rarity, n] of bars) {
+    const grades = Object.entries(stats.rarities).sort(([a], [b]) => (Number(b) || 0) - (Number(a) || 0));
+    const distribution = el('ul', 'pr-distribution');
+    for (const [rarity, count] of grades) {
       const fill = el('span', 'pr-dist-fill');
-      fill.style.width = Math.max(1, n / stats.total * 100) + '%';
-      distribution.append(group('div', 'pr-dist-row', el('span', '', rarity === 'unknown' ? '待核' : rarity + ' 星'),
-        group('span', 'pr-dist-track', fill), el('b', '', n)));
+      fill.style.width = (count / stats.total * 100) + '%';
+      const track = group('span', 'pr-dist-track', fill);
+      track.setAttribute('aria-hidden', 'true');
+      distribution.append(group('li', 'pr-dist-row' + (rarity === '5' ? ' pr-five' : rarity === 'unknown' ? ' pr-unknown' : ''),
+        el('span', '', rarity === 'unknown' ? '待核' : rarity + ' 星'), track, el('b', '', numbers.format(count) + ' 条')));
     }
-    return group('div', 'pr-analysis', chart(stats), group('section', 'pr-panel pr-rarities',
-      group('div', 'pr-chart-head', el('h3', '', '稀有度分布'), el('span', 'pr-muted', '按履历条目')), distribution));
+    return group('div', 'pr-analysis', chart(stats), group('section', 'pr-rarities',
+      group('div', 'pr-chart-head', el('h3', '', '稀有度分布'), el('span', 'pr-muted', '共 ' + numbers.format(stats.total) + ' 条履历')), distribution));
   }
   function filterForm(data, apply) {
     const form = el('form', 'pr-filter');
@@ -563,8 +607,6 @@ export async function renderRecords(host, page, api, context = {}) {
   function table(data) {
     const headers = {observations: ['获得物品', '观测池', '稀有度', '次数', '观测时间（北京）'],
       events: ['活动', '进度', '开始日期', '结束日期'], dust: ['关卡', '期数', '星数', '成绩与战果', '挑战／观测日期']}[page];
-    const heading = el('tr');
-    for (const text of [...headers, '操作']) { const th = el('th', '', text); th.scope = 'col'; heading.append(th); }
     const tbody = el('tbody');
     for (const row of data.records) {
       const tr = el('tr');
@@ -578,19 +620,16 @@ export async function renderRecords(host, page, api, context = {}) {
         action('删除', 'pr-link pr-danger', null, () => remove(row), 'delete:' + row.id))));
       tbody.append(tr);
     }
-    const tableNode = group('table', 'pr-table', group('thead', '', heading), tbody);
-    tableNode.setAttribute('aria-label', config.list);
-    const scroll = group('div', 'pr-table-scroll', tableNode);
-    scroll.tabIndex = 0; scroll.setAttribute('role', 'region'); scroll.setAttribute('aria-label', config.list + '明细');
-    return scroll;
+    return recordTable(config.list, [...headers, '操作'], tbody);
   }
   function recordsPage(data) {
-    const area = group('div', 'pr-content', accountPicker(), metricsPanel(data.stats));
+    const toolbar = group('header', 'pr-toolbar', group('div', 'pr-toolbar-title', el('h2', '', config.list), accountPicker()), toolsBar());
+    const area = group('div', 'pr-ledger', toolbar, metricsPanel(data.stats));
     if (page === 'observations' && data.stats.total) area.append(observationAnalysis(data.stats), poolHistory(data.stats.analysis));
-    const panel = el('section', 'pr-panel pr-history');
+    const panel = el('section', 'pr-history');
     const total = el('span', 'pr-total', data.stats.total + ' 条');
     total.setAttribute('role', 'status');
-    panel.append(group('div', 'pr-history-head', group('div', 'pr-section-title', el('h2', '', config.list), total)));
+    panel.append(group('div', 'pr-history-head', group('div', 'pr-section-title', el('h3', '', '记录明细'), total)));
     area.append(panel);
     if (!data.stats.total) {
       query = ''; pool = '';

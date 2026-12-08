@@ -11,6 +11,7 @@ import records
 
 PATH_KEYS = ("gameDir", "launcherDir", "screenshotDir", "artworkDir")
 BACKUP_FORMAT = "promilia-prelude/backup"
+APPEARANCE = {"theme": ("dark", "light", "system"), "rail": ("expanded", "compact")}
 
 
 def iso_time(seconds):
@@ -37,6 +38,13 @@ def background_preference(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,95}", value):
         raise ValueError("背景编号无效。")
     return value
+
+
+def appearance_preferences(values):
+    if not isinstance(values, dict) or any(key not in APPEARANCE or value not in APPEARANCE[key]
+                                           for key, value in values.items()):
+        raise ValueError("外观设置无效。")
+    return values
 
 
 class DesktopStore:
@@ -78,6 +86,24 @@ class DesktopStore:
     @staticmethod
     def write_settings(db, values):
         db.executemany("INSERT OR REPLACE INTO desktop_settings(name, value) VALUES (?, ?)", values.items())
+
+    @staticmethod
+    def saved_appearance(db):
+        result = {name: choices[0] for name, choices in APPEARANCE.items()}
+        for name, value in db.execute("SELECT name, value FROM desktop_settings WHERE name IN ('theme', 'rail')"):
+            if value in APPEARANCE[name]:
+                result[name] = value
+        return result
+
+    def appearance(self):
+        with self.transaction() as db:
+            return self.saved_appearance(db)
+
+    def set_appearance(self, values):
+        values = appearance_preferences(values)
+        with self.transaction(write=True) as db:
+            self.write_settings(db, values)
+            return self.saved_appearance(db)
 
     def update_settings(self, values):
         with self.transaction(write=True) as db:
@@ -141,13 +167,15 @@ class DesktopStore:
                     entry["end"] = iso_time(start + entry["duration"])
             return {"format": BACKUP_FORMAT, "version": 1, "exportedAt": iso_time(time.time()),
                     "settings": self.preferences(db), "background": self.saved_background(db),
-                    "sessions": sessions, "records": records.export_archive(db)}
+                    "appearance": self.saved_appearance(db), "sessions": sessions, "records": records.export_archive(db)}
 
     def restore(self, archive):
         if (not isinstance(archive, dict) or archive.get("format") != BACKUP_FORMAT
                 or type(archive.get("version")) is not int or archive["version"] != 1):
             raise ValueError("请选择星原序曲导出的版本 1 完整备份。")
         background = background_preference(archive.get("background", "auto"))
+        appearance = {name: choices[0] for name, choices in APPEARANCE.items()}
+        appearance.update(appearance_preferences(archive.get("appearance", {})))
         prefs = path_preferences(archive.get("settings"))
         prefs.setdefault("artworkDir", "")  # v1.0 backups contain the three installation paths.
         if set(prefs) != set(PATH_KEYS) or not isinstance(archive.get("records"), dict):
@@ -172,7 +200,7 @@ class DesktopStore:
                 raise ValueError("备份内的游玩时间或账号信息无效。") from exc
         with self.transaction(write=True) as db:
             records.restore_archive(db, archive["records"])
-            self.write_settings(db, prefs | {"background": background})
+            self.write_settings(db, prefs | {"background": background} | appearance)
             db.execute("DELETE FROM play_sessions")
             db.executemany("""INSERT INTO play_sessions(started, last_seen, ended, account_id, account_name)
                 VALUES (?, ?, ?, ?, ?)""", restored_sessions)

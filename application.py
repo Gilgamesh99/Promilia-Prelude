@@ -15,7 +15,7 @@ import news
 import records
 from desktop_store import DesktopStore, path_preferences
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 
 class Application:
@@ -46,7 +46,7 @@ class Application:
     def state(self, refresh=False):
         settings = self.store.settings()
         return {"version": VERSION, "platform": platform.system(), "settings": settings,
-                "dataDir": str(self.data_dir), "game": self.installation(settings, refresh),
+                "appearance": self.store.appearance(), "dataDir": str(self.data_dir), "game": self.installation(settings, refresh),
                 "sessions": self.store.sessions(), "running": self.running(), "activeAccount": self.active_account()}
 
     def watch(self, process, session):
@@ -132,14 +132,25 @@ class Application:
         installation = self.installation(settings, refresh)
         return self.backgrounds.catalog(installation | {"artworkDir": settings["artworkDir"]}, refresh)
 
-    def background_file(self, identifier):
-        return self.backgrounds.media(self.background_catalog(), identifier)
+    def background_file(self, identifier, preview=False):
+        rows = self.background_catalog()
+        if preview:
+            return self.backgrounds.preview(rows, identifier)
+        return self.backgrounds.media(rows, identifier)
 
     def handle(self, action, payload):
         if action.startswith(("accounts.", "records.")):
             return records.handle(self.data_dir, action, payload)
         if action == "state":
             return self.state(bool(payload.get("refresh")))
+        if action == "backgrounds.cache":
+            rows = self.background_catalog()
+            identifier = payload.get("id")
+            row = rows.get(identifier) if isinstance(identifier, str) else None
+            if not row or not identifier.startswith("web.") or row["kind"] != "image" or "url" not in row:
+                raise ValueError("请选择背景库中的官网静态原画。")
+            self.backgrounds.media(rows, identifier)
+            return {"id": identifier}
         if action in ("backgrounds.list", "backgrounds.select", "backgrounds.folder"):
             refresh = action == "backgrounds.list" and payload.get("refresh") is True
             if action == "backgrounds.folder":
@@ -160,6 +171,8 @@ class Application:
             return self.backgrounds.describe(rows, self.store.background()) | {"folder": self.store.settings()["artworkDir"]}
         if action == "installation.check":
             return self.check_installation()
+        if action == "appearance.set":
+            return self.store.set_appearance(payload)
         if action == "settings.save":
             return self.save_settings(payload)
         if action == "launch":

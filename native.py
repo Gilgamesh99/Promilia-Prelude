@@ -24,14 +24,14 @@ def browser_window(url):
         raise OSError("无法打开桌面窗口，请检查系统默认浏览器或安装 Microsoft Edge WebView2 Runtime。")
 
 
-def app_window(url, directory):
+def app_window(url, directory, theme="dark"):
     if sys.platform == "win32":
         root = Path(__file__).resolve().parent
         folder = root / ("window_runtime" if getattr(sys, "frozen", False) else "build/native-window")
         host = folder / "PreludeWindow.exe"
         if host.is_file():
             try:
-                return subprocess.Popen([str(host), url + "/?window=desktop", str(directory / "Window")],
+                return subprocess.Popen([str(host), url + "/?window=desktop", str(directory / "Window"), theme],
                                         cwd=folder, close_fds=True)
             except OSError:
                 import logging

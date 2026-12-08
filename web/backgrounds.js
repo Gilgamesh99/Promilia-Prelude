@@ -1,9 +1,18 @@
 import { icon } from './icons.js';
 
 const mediaRoot = '/api/media/background/';
+const previewPath = /^\/api\/media\/preview\/[a-z0-9][a-z0-9.-]*(?:\?[^\s#]*)?$/;
 const assetId = /^(?!\.{1,2}$)[a-z0-9.-]+$/;
 const kinds = { image: '静态', video: '动态' };
 const isWebsiteArt = item => item.id.startsWith('web.') || item.source.includes('官网');
+
+function fileSize(bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = bytes, unit = 0;
+  while (size >= 1000 && unit < units.length - 1) { size /= 1000; unit++; }
+  return Number(size.toFixed(1)) + ' ' + units[unit];
+}
 
 function catalogue(data) {
   if (!data || !Array.isArray(data.items)) throw new Error('背景目录响应无效，请刷新重试。');
@@ -13,7 +22,9 @@ function catalogue(data) {
     if ((row.kind !== 'image' && row.kind !== 'video') || row.url !== mediaRoot + row.id) continue;
     items.set(row.id, {id: row.id, title: String(row.title || '游戏壁纸'), source: String(row.source || '游戏资源'),
       kind: row.kind, url: row.url, automatic: row.automatic !== false, revision: typeof row.revision === 'string' ? row.revision : '',
-      poster: typeof row.poster === 'string' ? row.poster : ''});
+      poster: typeof row.poster === 'string' ? row.poster : '',
+      previewUrl: typeof row.previewUrl === 'string' && previewPath.test(row.previewUrl) ? row.previewUrl : '',
+      cached: row.cached, bytes: Number.isSafeInteger(row.bytes) && row.bytes >= 0 ? row.bytes : null});
   }
   for (const item of items.values()) {
     const poster = items.get(item.poster.slice(mediaRoot.length));
@@ -61,6 +72,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
   let current = null, pending = null, generation = 0;
   let intent = 'auto', autoplayBlocked = false, mediaNote = '';
   const failed = new Set();
+  const previewRequests = new Map();
   let library = null, redraw = null, preview = null;
 
   function discard(node) {
@@ -130,15 +142,11 @@ export function createBackgrounds({api, el, button, iconButton}) {
     current = item ? {item, node} : null;
     stage.dataset.activeId = item ? item.id : '';
     stage.dataset.kind = item ? item.kind : 'gradient';
-    if (previous && previous.node !== node) {
-      const old = previous.node;
-      old.onload = old.onerror = old.onpause = old.onplaying = null;
-      if (previous.item.kind === 'video') old.pause();
-      old.classList.remove('is-current');
-      if (motion.matches || !node) discard(old);
-      else window.setTimeout(() => discard(old), 300);
-    }
     if (node) node.classList.add('is-current');
+    // Decode the replacement offstage. The permanent frame owns exactly one resident image or video.
+    if (node) stage.replaceChildren(node);
+    else stage.replaceChildren();
+    if (previous && previous.node !== node) discard(previous.node);
     sync();
   }
 
@@ -177,6 +185,12 @@ export function createBackgrounds({api, el, button, iconButton}) {
       control.classList.toggle('is-playing', pause);
     }
     for (const control of document.querySelectorAll('[data-background-view]')) control.disabled = !current;
+    const artName = document.getElementById('home-art-name');
+    if (artName) {
+      setText(artName, current?.item.title || '');
+      artName.hidden = !current;
+      artName.parentElement.title = current ? '背景库 · ' + current.item.title : '背景库';
+    }
     for (const note of document.querySelectorAll('[data-background-note]')) {
       showMessage(note, requestError?.message || mediaNote, Boolean(requestError || failed.has(data.activeId)));
     }
@@ -205,12 +219,13 @@ export function createBackgrounds({api, el, button, iconButton}) {
     if (!allowPlay && current?.item.kind === 'video') current.node.pause();
     const video = target?.kind === 'video';
     const holdFrame = video && showing(target) && !failed.has(target.id);
-    const images = Array.from(data.items.values()).filter(item => item.kind === 'image' && item.automatic);
-    // Try the video's own poster first. Bound fallback traffic when a source goes offline.
+    const available = item => !isWebsiteArt(item) || item.cached === true || Boolean(item.previewUrl);
+    const images = Array.from(data.items.values()).filter(item => item.kind === 'image' && item.automatic && available(item));
+    // Only the chosen original, or its poster when motion is paused, may fetch an uncached remote file.
     const poster = video && data.items.get(target.poster.slice(mediaRoot.length));
     const candidates = new Set();
     if (target && (!video || allowPlay || holdFrame)) candidates.add(target);
-    if (poster) candidates.add(poster);
+    if (poster && (!allowPlay || available(poster))) candidates.add(poster);
     for (const item of images.filter(row => !isWebsiteArt(row)).concat(images)) {
       if (candidates.size >= 5) break;
       candidates.add(item);
@@ -289,6 +304,12 @@ export function createBackgrounds({api, el, button, iconButton}) {
         if (isVideo) { node.onplaying = sync; node.onpause = sync; }
         mediaNote = statusFor(item);
         display(item, node);
+        if (isVideo) play(item, node);
+        if (item.cached === false && isWebsiteArt(item)) {
+          // The selection response predates the download. Read its new thumbnail without blocking another choice.
+          item.cached = true;
+          refreshThumbnails().catch(() => {});
+        }
       }
       // The host may spend 90 seconds fetching and verifying the first copy of website artwork.
       let timeout = isVideo ? 40000 : 22000;
@@ -296,11 +317,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
       pending = {item, node, timer: window.setTimeout(fail, timeout)};
       node.onerror = fail;
       if (isVideo) node.onloadeddata = ready;
-      else node.onload = ready;
-      stage.append(node);
+      else node.onload = () => node.decode ? node.decode().then(ready, fail) : ready();
       // A versioned request prevents the browser from reusing old decoded pixels for this ID.
       node.src = item.revision ? item.url + '?v=' + encodeURIComponent(item.revision) : item.url;
-      if (isVideo) play(item, node);
       sync();
     }
     attempt();
@@ -346,6 +365,26 @@ export function createBackgrounds({api, el, button, iconButton}) {
     }).finally(() => { operation = savingId = ''; request = null; sync(); });
     sync();
     return request;
+  }
+
+  async function refreshThumbnails() {
+    const next = catalogue(await api('backgrounds.list', {}));
+    // Merge availability only. A concurrent choice may already have changed the resident frame.
+    for (const [id, item] of data.items) {
+      const fresh = next.items.get(id);
+      if (!fresh || item.revision !== fresh.revision) continue;
+      if (fresh.cached === true) item.cached = true;
+      if (fresh.previewUrl) item.previewUrl = fresh.previewUrl;
+    }
+    sync();
+  }
+
+  function cachePreview(id) {
+    if (!previewRequests.has(id)) {
+      const work = api('backgrounds.cache', {id}).then(refreshThumbnails).finally(() => previewRequests.delete(id));
+      previewRequests.set(id, work);
+    }
+    return previewRequests.get(id);
   }
 
   function restoreFocus(control, fallback) {
@@ -398,6 +437,12 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const open = button('背景库', 'shots', 'wallpaper-action wallpaper-library-button', () => openLibrary(open));
     open.id = 'open-backgrounds-home';
     open.setAttribute('aria-haspopup', 'dialog');
+    open.setAttribute('aria-label', '背景库');
+    const name = el('span', 'hero-art-name', current?.item.title || '');
+    name.id = 'home-art-name';
+    name.hidden = !current;
+    open.append(name);
+    open.setAttribute('aria-describedby', name.id);
     const view = previewButton('hero-enlarge');
     view.id = 'view-background-home';
     bar.append(open, playbackButton(), view);
@@ -418,7 +463,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const aside = el('div', 'background-summary');
     const sample = el('div', 'background-sample');
     const canvas = el('canvas');
-    canvas.width = 540; canvas.height = 360;
+    canvas.width = 640; canvas.height = 360;
     canvas.hidden = true;
     canvas.setAttribute('aria-hidden', 'true');
     const caption = el('div', 'background-caption');
@@ -459,12 +504,19 @@ export function createBackgrounds({api, el, button, iconButton}) {
     list.id = 'background-candidates';
     list.setAttribute('role', 'toolbar');
     list.setAttribute('aria-label', '可选背景');
-    list.setAttribute('aria-orientation', 'vertical');
+    list.setAttribute('aria-orientation', 'horizontal');
     const empty = el('p', 'background-no-results', '没有符合筛选条件的背景。');
+    const cache = el('div', 'background-cache');
+    const cacheButton = button('载入官网预览', null, 'text-button', loadPreviews);
+    const cacheNote = el('p', 'background-cache-note');
+    cacheNote.id = 'background-cache-status';
+    cacheNote.setAttribute('role', 'status');
+    cacheButton.setAttribute('aria-describedby', cacheNote.id);
+    cache.append(cacheButton, cacheNote);
     const feedback = el('p', 'background-feedback');
     feedback.id = 'background-request-status';
     feedback.setAttribute('role', 'status');
-    const more = button('显示更多', null, 'btn btn-outline background-more', showMore);
+    const more = button('显示更多', null, 'btn btn-outline background-more', () => focusAt(limit));
     const tabs = [];
     for (const [value, label] of [['', '全部'], ['image', '静态'], ['video', '动态']]) {
       const tab = button(label, null, 'background-type', () => { kind = value; filterChanged(); });
@@ -473,7 +525,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     }
     types.append(...tabs, count);
     for (const control of [search, source, more, ...tabs]) control.setAttribute('aria-controls', list.id);
-    body.append(filters, types, feedback, list, empty, more);
+    body.append(filters, types, cache, feedback, list, empty, more);
     layout.append(aside, body);
     dialog.append(head, layout);
 
@@ -481,10 +533,22 @@ export function createBackgrounds({api, el, button, iconButton}) {
     let kind = '', limit = pageSize, cursor = '';
     let catalogueItems = null, filtered = [], rows = new Map();
     let previousMedia = null, previousFrame = -1;
+    let batch = null, cacheMessage = '', cacheError = false;
+    const openingId = data.selection === 'auto' ? data.activeId : data.selection;
+    const thumbnails = window.IntersectionObserver ? new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting) continue;
+        thumbnails.unobserve(target);
+        target.src = target.dataset.src;
+      }
+    }, {root: dialog, rootMargin: '120px 0px'}) : null;
 
     async function runCommand(control, action, payload) {
       if (operation) return;
       control.setAttribute('aria-busy', 'true');
+      if (action === 'backgrounds.list') {
+        for (const row of rows.values()) if (!row.img) row.previewUrl = '';
+      }
       try { await update(action, payload); }
       finally { control.removeAttribute('aria-busy'); }
     }
@@ -494,28 +558,56 @@ export function createBackgrounds({api, el, button, iconButton}) {
         if (!operation && (id !== data.selection || failed.size || requestError)) update('backgrounds.select', {id});
       });
       control.dataset.backgroundId = id;
+      const thumb = el('span', 'background-thumb');
+      thumb.setAttribute('aria-hidden', 'true');
       const glyph = el('span', 'background-glyph');
+      thumb.append(glyph);
       const copy = el('span', 'background-item-copy');
       const name = el('strong');
-      const detail = el('small');
+      const detail = el('small', 'background-item-source');
+      const facts = el('small', 'background-item-facts');
       const state = el('span', 'background-row-state');
       const mark = el('span', 'background-check');
       mark.title = '已保存';
       mark.append(icon('check', 16), el('span', 'sr-only', '已保存'));
-      copy.append(name, detail);
-      control.append(glyph, copy, state, mark);
-      return {control, glyph, name, detail, state, mark};
+      copy.append(name, detail, facts);
+      control.append(thumb, copy, state, mark);
+      return {control, thumb, glyph, name, detail, facts, state, mark, img: null, previewUrl: ''};
+    }
+
+    function updateThumbnail(row, url) {
+      if (row.previewUrl === url) return;
+      row.previewUrl = url;
+      if (row.img) { thumbnails?.unobserve(row.img); row.img.remove(); row.img = null; }
+      if (!url) return;
+      const image = el('img');
+      image.alt = '';
+      image.decoding = 'async';
+      image.loading = 'lazy';
+      image.onerror = () => { image.remove(); if (row.img === image) row.img = null; };
+      row.img = image;
+      row.thumb.append(image);
+      if (thumbnails) { image.dataset.src = url; thumbnails.observe(image); }
+      else image.src = url;
     }
 
     function updateRow(row, item) {
-      const {control, glyph, name, detail, state, mark} = row;
+      const {control, glyph, name, detail, facts, state, mark} = row;
       const type = item?.kind || 'auto';
       if (control.dataset.kind !== type) {
         control.dataset.kind = type;
         glyph.replaceChildren(icon(type === 'auto' ? 'compass' : type === 'video' ? 'play' : 'shots', 20));
       }
       setText(name, item?.title || '自动版本图');
-      setText(detail, item ? item.source + ' · ' + kinds[type] : '跟随当前游戏版本');
+      name.title = name.textContent;
+      setText(detail, item ? item.source.replace(/^《蓝色星原：旅谣》(?=官网)/, '') : '跟随当前游戏版本');
+      detail.title = item?.source || '';
+      facts.hidden = !item;
+      if (item) {
+        const download = item.cached === false && isWebsiteArt(item) ? '按需下载' : '';
+        setText(facts, [kinds[type], fileSize(item.bytes), download].filter(Boolean).join(' · '));
+        updateThumbnail(row, item.previewUrl);
+      }
       const id = control.dataset.backgroundId;
       const picked = id === data.selection;
       const shown = id === current?.item.id;
@@ -543,6 +635,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
         const name = (item.title + ' ' + item.source).toLowerCase();
         return terms.every(term => name.includes(term));
       });
+      // Reopening a large catalogue keeps the saved choice reachable in the first batch.
+      const index = filtered.findIndex(item => item.id === openingId);
+      if (index >= pageSize) filtered.unshift(...filtered.splice(index, 1));
     }
 
     function renderRows() {
@@ -551,7 +646,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
       const next = new Map();
       for (const item of filtered.slice(0, limit)) next.set(item.id, rows.get(item.id) || makeRow(item.id));
       const visible = Array.from(next.values(), row => row.control);
+      list.dataset.count = String(visible.length);
       const old = Array.from(rows.values(), row => row.control);
+      for (const [id, row] of rows) if (!next.has(id) && row.img) thumbnails?.unobserve(row.img);
       if (old.length !== visible.length || visible.some((node, index) => node !== old[index])) list.replaceChildren(...visible);
       rows = next;
       if (!rows.has(cursor)) cursor = [data.selection, current?.item.id, filtered[0]?.id].find(id => rows.has(id)) || '';
@@ -570,20 +667,67 @@ export function createBackgrounds({api, el, button, iconButton}) {
       }
     }
 
+    function cacheCandidates() {
+      return filtered.filter(item => item.id.startsWith('web.') && item.kind === 'image' && item.cached === false);
+    }
+
+    function drawCache() {
+      const candidates = cacheCandidates();
+      cacheButton.hidden = !candidates.length;
+      cacheButton.setAttribute('aria-disabled', String(Boolean(batch)));
+      const bytes = candidates.reduce((sum, item) => sum + (item.bytes || 0), 0);
+      const size = candidates.every(item => item.bytes !== null)
+        ? '，共 ' + Number((bytes / 1000000).toFixed(2)) + ' MB' : '，部分容量未知';
+      const scope = candidates.length ? '将下载当前筛选的 ' + candidates.length + ' 张官网静态原图' + size + '。关闭背景库可停止后续下载。' : '';
+      const text = batch ? batch.progress : [cacheMessage, scope].filter(Boolean).join(' ');
+      showMessage(cacheNote, text, !batch && cacheError);
+      cache.hidden = cacheButton.hidden && !text;
+      if (cacheButton.hidden && document.activeElement === cacheButton) search.focus({preventScroll: true});
+    }
+
+    async function loadPreviews() {
+      if (batch || !dialog.hasAttribute('open')) return;
+      const queue = cacheCandidates();
+      if (!queue.length) return;
+      batch = {progress: '', stopped: false};
+      cacheMessage = '';
+      const errors = [];
+      let loaded = 0;
+      for (const [index, item] of queue.entries()) {
+        if (batch.stopped || !dialog.hasAttribute('open')) break;
+        if (data.items.get(item.id)?.cached !== false) continue;
+        batch.progress = '正在载入 ' + (index + 1) + '/' + queue.length + ' · ' + item.title;
+        drawCache();
+        try { await cachePreview(item.id); loaded++; }
+        catch { errors.push(item.title); }
+      }
+      if (!batch.stopped) {
+        cacheError = Boolean(errors.length);
+        cacheMessage = '已载入 ' + loaded + ' 张预览。' + (cacheError ? '「' + errors.join('」「') + '」未能载入，可重试。' : '');
+      }
+      batch = null;
+      if (dialog.hasAttribute('open')) drawCache();
+    }
+
     function filterChanged() {
+      if (batch) batch.stopped = true;
+      cacheMessage = '';
+      cacheError = false;
       limit = pageSize;
       filterItems();
       renderRows();
       draw();
     }
 
-    function showMore() {
-      const firstNew = filtered[limit];
-      if (!firstNew) return;
-      limit += pageSize;
-      renderRows();
-      draw();
-      rows.get(firstNew.id).control.focus();
+    function focusAt(index) {
+      const item = filtered[Math.max(0, Math.min(index, filtered.length - 1))];
+      if (!item) return;
+      if (!rows.has(item.id)) {
+        limit += pageSize;
+        renderRows();
+        draw();
+      }
+      rows.get(item.id)?.control.focus();
     }
 
     function draw() {
@@ -626,13 +770,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
       path.title = data.folder;
       path.hidden = clear.hidden = !data.folder;
       for (const control of [refresh, link, clear]) control.setAttribute('aria-disabled', String(Boolean(operation)));
+      drawCache();
       updateRow(automatic, null);
       for (const [id, row] of rows) updateRow(row, data.items.get(id));
-      const act = operation || requestError?.operation;
-      const id = savingId || requestError?.id;
-      const row = id === 'auto' ? automatic : rows.get(id);
-      const anchor = row?.control || (act === 'folder' ? directory : types);
-      if (feedback.previousElementSibling !== anchor) anchor.after(feedback);
       const progress = {save: '正在保存选择…', folder: '正在更新素材目录…', refresh: '正在刷新背景库…', load: '正在读取背景库…'};
       showMessage(feedback, progress[operation] || requestError?.message || '', Boolean(requestError));
     }
@@ -673,11 +813,13 @@ export function createBackgrounds({api, el, button, iconButton}) {
       if (!rows.has(id) || event.altKey || event.ctrlKey || event.metaKey) return;
       const order = Array.from(rows.keys());
       const index = order.indexOf(id);
-      const position = {ArrowUp: Math.max(0, index - 1), ArrowDown: Math.min(index + 1, order.length - 1), Home: 0, End: order.length - 1}[event.key];
+      const tracks = getComputedStyle(list).gridTemplateColumns.split(' ');
+      const columns = tracks.filter(track => parseFloat(track) > 0).length || 1;
+      const position = {ArrowLeft: index - 1, ArrowRight: index + 1, ArrowUp: index - columns, ArrowDown: index + columns,
+        Home: 0, End: order.length - 1}[event.key];
       if (position === undefined) return;
       event.preventDefault();
-      if (event.key === 'ArrowDown' && position === index && !more.hidden) showMore();
-      else rows.get(order[position]).control.focus();
+      focusAt(position);
     };
     redraw = draw;
     dialog.addEventListener('click', event => {
@@ -686,7 +828,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
     });
     dialog.addEventListener('close', () => {
+      if (batch) batch.stopped = true;
       redraw = library = null;
+      thumbnails?.disconnect();
       dialog.remove();
       restoreFocus(opener);
     }, {once: true});

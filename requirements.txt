@@ -1,0 +1,3 @@
+# Generate image thumbnails locally, including Python 3.10 source installations.
+Pillow>=12,<13; python_version < "3.11"
+Pillow==13.0.0; python_version >= "3.11"

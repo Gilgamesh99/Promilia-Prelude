@@ -1,20 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="__PRELUDE_MODE__" data-rail="__PRELUDE_RAIL__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#1d2230">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#20211f">
   <meta name="prelude-key" content="__PRELUDE_KEY__">
   <title>星原序曲 · Promilia Prelude</title>
   <link rel="icon" type="image/png" href="/icon.png">
+  <script src="./appearance.js"></script>
+  <link rel="stylesheet" href="./type.css">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./profile_views.css">
   <link rel="stylesheet" href="./backgrounds.css">
+  <script src="/lifecycle.js" defer></script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <div id="wallpaper" class="wallpaper" data-active-id="" data-kind="gradient" aria-hidden="true"></div>
   <a class="skip-link" href="#main">跳至主内容</a>
   <div class="app-shell">
     <aside class="rail" id="sidebar" aria-label="启动器侧栏" tabindex="-1">
@@ -23,6 +25,7 @@
           <span class="brand-emblem" aria-hidden="true"></span>
           <span class="brand-type"><strong>星原序曲</strong><small lang="en">Promilia Prelude</small></span>
         </a>
+        <button class="icon-button rail-toggle" id="toggle-rail" type="button" aria-label="收起侧栏" title="收起侧栏" aria-controls="navigation" aria-expanded="true"></button>
         <button class="icon-button close-nav" id="close-nav" type="button" aria-label="关闭导航"></button>
       </div>
       <nav class="navigation" id="navigation" aria-label="主导航"></nav>
@@ -40,17 +43,17 @@
         <header class="topbar">
           <div class="page-heading">
             <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false"></button>
-            <span class="masthead-brand"><strong>星原序曲</strong><small lang="en">Promilia Prelude</small></span>
-            <span class="heading-divider" aria-hidden="true"></span>
             <h1 id="page-title" tabindex="-1">启程大厅</h1>
           </div>
           <div class="header-meta">
-            <span class="today" id="today"></span>
             <button class="account-switch" id="account-switch" type="button" aria-label="管理账号" title="管理账号"></button>
           </div>
         </header>
         <div id="service-error" class="service-error" hidden></div>
-        <p class="background-page-note" data-background-note role="status" hidden></p>
+        <div class="scene-frame" id="scene-frame">
+          <div id="wallpaper" class="wallpaper" data-active-id="" data-kind="gradient" aria-hidden="true"></div>
+          <div id="home-stage"></div>
+        </div>
         <div id="page-content"></div>
         <noscript>请启用 JavaScript 以使用星原序曲启动器。</noscript>
       </main>

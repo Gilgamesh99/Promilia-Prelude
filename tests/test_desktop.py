@@ -11,6 +11,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -50,6 +51,40 @@ class DesktopTest(unittest.TestCase):
         with patch("records.restore_archive", side_effect=reject_after_write), self.assertRaises(ValueError):
             store.restore(archive)
         self.assertEqual(store.settings(), archive["settings"])
+
+    def test_appearance_partial_update_reopen_and_archive_compatibility(self):
+        initial = {"theme": "dark", "rail": "expanded"}
+        self.assertEqual(self.app.store.appearance(), initial)
+        self.app.handle("appearance.set", {"theme": "system"})
+        chosen = self.app.handle("appearance.set", {"rail": "compact"})
+        self.assertEqual(chosen, {"theme": "system", "rail": "compact"})
+        self.assertEqual(DesktopStore(self.root).appearance(), chosen)
+        archive = self.app.store.export()
+        self.assertEqual(archive["appearance"], chosen)
+        for change in ({"theme": "invalid", "rail": "expanded"}, {"rail": []}, {"folder": "somewhere"}):
+            with self.assertRaises(ValueError):
+                self.app.handle("appearance.set", change)
+        with self.assertRaises(ValueError):
+            self.app.store.restore(archive | {"appearance": {"theme": None}})
+        self.assertEqual(self.app.store.appearance(), chosen)
+        legacy = dict(archive)
+        del legacy["appearance"]
+        self.app.store.restore(legacy)
+        self.assertEqual(self.app.store.appearance(), initial)
+        self.app.store.restore(archive)
+        self.assertEqual(self.app.store.appearance(), chosen)
+
+    def test_explicit_cache_keeps_selection_and_accepts_only_catalog_website_images(self):
+        rows = {"web.paint": {"kind": "image", "url": "https://example.com/paint.jpg"},
+                "web.clip": {"kind": "video", "url": "https://example.com/clip.mp4"},
+                "local.paint": {"kind": "image", "path": self.root / "paint.png"}}
+        with patch.object(self.app, "background_catalog", return_value=rows), patch.object(self.app.backgrounds, "media") as fetch:
+            self.assertEqual(self.app.handle("backgrounds.cache", {"id": "web.paint"}), {"id": "web.paint"})
+            for identifier in ("web.clip", "local.paint", "unknown", []):
+                with self.assertRaises(ValueError):
+                    self.app.handle("backgrounds.cache", {"id": identifier})
+        fetch.assert_called_once_with(rows, "web.paint")
+        self.assertEqual(self.app.store.background(), "auto")
 
     def test_installation_check_identifies_missing_components(self):
         for name in ("AzurPromilia.exe", "UnityPlayer.dll", "GameAssembly.dll"):
@@ -148,7 +183,7 @@ class DesktopTest(unittest.TestCase):
             try:
                 server.open_window()
                 activate_existing(server.url)
-                start.assert_called_once_with(server.url, self.root)
+                start.assert_called_once_with(server.url, self.root, "dark")
                 focus.assert_called_once_with(window.pid)
                 closed.set()
                 deadline = time.monotonic() + 3
@@ -174,6 +209,12 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(opened.wait(3))
             fallback.assert_called_once_with(server.url)
             self.assertIsNone(server.desktop)
+
+    def test_parallel_window_bootstraps_can_queue_their_first_requests(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        with LocalServer(self.app, web) as server, ExitStack() as pending:
+            for _ in range(16):
+                pending.enter_context(socket.create_connection(server.server_address, timeout=2))
 
     def test_rejected_upload_can_arrive_after_response_headers(self):
         web = Path(__file__).resolve().parents[1] / "web"
@@ -202,8 +243,11 @@ class DesktopTest(unittest.TestCase):
             worker.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
+                self.app.handle("appearance.set", {"theme": "light", "rail": "compact"})
                 with opener.open(server.url, timeout=4) as response:
                     page = response.read().decode()
+                    self.assertIn('data-mode="light" data-rail="compact"', page)
+                    self.assertLess(page.index("appearance.js"), page.index("style.css"))
                     self.assertIn(server.key, page)
                     self.assertIn("/lifecycle.js", page)
                     self.assertNotIn("__PRELUDE_KEY__", page)

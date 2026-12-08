@@ -22,7 +22,7 @@ import native
 
 MAX_BODY = 64 * 1024 * 1024
 MIME = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".webp": "image/webp",
-        ".avif": "image/avif", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+        ".woff2": "font/woff2", ".avif": "image/avif", ".ico": "image/x-icon", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 
 def byte_range(value, size):
@@ -48,6 +48,8 @@ def byte_range(value, size):
 class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+    # Cold WebView2 windows open parallel connections for styles, fonts and modules.
+    request_queue_size = 64
 
     def __init__(self, app, web_root):
         super().__init__(("127.0.0.1", 0), Handler)
@@ -68,7 +70,7 @@ class LocalServer(ThreadingHTTPServer):
             if self.desktop is not None and self.desktop.poll() is None:
                 native.focus_window(self.desktop.pid)
                 return
-            self.desktop = native.app_window(self.url, self.app.data_dir)
+            self.desktop = native.app_window(self.url, self.app.data_dir, self.app.store.appearance()["theme"])
             if self.desktop is not None:
                 threading.Thread(target=self.wait_for_desktop, args=(self.desktop,), daemon=True,
                                  name="desktop-process").start()
@@ -132,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "img-src 'self' data: blob: https:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                         "img-src 'self' data: blob: https:; media-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
         for name, value in extra:
             self.send_header(name, value)
         self.end_headers()
@@ -174,8 +176,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
-    def serve_background(self, identifier):
-        file, mime = self.server.app.background_file(identifier)
+    def serve_background(self, identifier, preview=False):
+        file, mime = self.server.app.background_file(identifier, preview)
         before = game._file(file)
         if not before:
             raise FileNotFoundError
@@ -219,7 +221,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 template = (self.server.web_root / "index.html").read_text(encoding="utf-8")
-                page = template.replace("__PRELUDE_KEY__", self.server.key).replace("</head>", '<script src="/lifecycle.js" defer></script></head>')
+                appearance = self.server.app.store.appearance()
+                page = (template.replace("__PRELUDE_KEY__", self.server.key)
+                        .replace("__PRELUDE_MODE__", appearance["theme"])
+                        .replace("__PRELUDE_RAIL__", appearance["rail"]))
                 self.send_bytes(200, "text/html; charset=utf-8", page.encode())
                 return
             if path.startswith("/api/media/"):
@@ -227,8 +232,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(403, {"ok": False, "error": "此媒体仅供本地窗口访问。"})
                     return
                 kind, _, identifier = path.removeprefix("/api/media/").partition("/")
-                if kind == "background":
-                    self.serve_background(identifier)
+                if kind in ("background", "preview"):
+                    self.serve_background(identifier, preview=kind == "preview")
                     return
                 if kind not in ("hero", "shot"):
                     raise FileNotFoundError

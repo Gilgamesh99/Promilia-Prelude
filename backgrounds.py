@@ -15,12 +15,14 @@ import extracted_art
 import game
 import game_art
 import launcher_art
+import thumbnails
 import website_art
 
 FORMATS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/avif": ".avif",
            "video/mp4": ".mp4", "video/webm": ".webm"}
 LIMITS = {"image": 40 * 1024 * 1024, "video": 160 * 1024 * 1024}
 SITE = "https://azurpromilia.manjuu.com/"
+_VERIFY_LOCKS = tuple(threading.Lock() for _ in range(32))
 
 
 def official_url(url):
@@ -48,6 +50,35 @@ def valid_header(header, mime):
     if mime == "image/avif":
         return header[4:8] == b"ftyp" and any(brand in header[8:] for brand in (b"avif", b"avis"))
     return mime == "video/mp4" and header[4:8] == b"ftyp"
+
+
+def _local_revision(path, info):
+    stamp = os.fsencode(path) + repr(game._identity(info)).encode("ascii")
+    return hashlib.sha256(stamp).hexdigest()[:24]
+
+
+def _website_target(directory, row):
+    url = row.get("url", "")
+    if not row["id"].startswith("web.") or not official_url(url):
+        raise FileNotFoundError
+    digest = hashlib.sha256(url.encode()).hexdigest()[:24]
+    return directory / "website" / (digest + FORMATS[row["mime"]])
+
+
+def _matches_cache(path, row, identity):
+    try:
+        with game_art._opened(path, LIMITS[row["kind"]]) as (stream, info):
+            if game._identity(info) != identity or not valid_header(stream.read(64), row["mime"]):
+                return False
+            if row.get("sha256"):
+                stream.seek(0)
+                digest = hashlib.sha256()
+                for block in iter(lambda: stream.read(256 * 1024), b""):
+                    digest.update(block)
+                return digest.hexdigest() == row["sha256"]
+            return True
+    except (OSError, ValueError):
+        return None  # The file was inaccessible or changed while it was being verified.
 
 
 def download(row, destination):
@@ -87,7 +118,9 @@ def download(row, destination):
                     raise ValueError("官网素材校验失败。")
                 out.flush()
                 os.fsync(out.fileno())
+                identity = game._identity(os.fstat(out.fileno()))
             os.replace(temp, destination)
+            return identity
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
@@ -116,39 +149,106 @@ class BackgroundLibrary:
                     for entry in entries:
                         if entry["mime"] not in FORMATS or entry["kind"] != entry["mime"].split("/", 1)[0]:
                             continue
-                        revision = entry.get("sha256", "")
                         if "path" in entry:
                             path = Path(entry["path"])
                             try:
-                                identity = game._identity(path.stat())
+                                info = path.stat()
                             except OSError:
                                 continue
-                            # A stable selection can point to new bytes after an official update.
-                            stamp = os.fsencode(path) + repr(identity).encode("ascii")
-                            revision = hashlib.sha256(stamp).hexdigest()[:24]
-                        rows.setdefault(entry["id"], entry | {"revision": revision})
+                            entry = entry | {"size": info.st_size, "revision": _local_revision(path, info)}
+                        else:
+                            entry = entry | {"revision": entry.get("sha256", "")}
+                        rows.setdefault(entry["id"], entry)
                 except (OSError, ValueError):
                     logging.warning("Could not read artwork from %s", provider.__name__, exc_info=True)
             self.key, self.scanned, self.rows = key, time.monotonic(), rows
             return rows
 
+    def _cached_website(self, row, target):
+        with _VERIFY_LOCKS[hash(target) % len(_VERIFY_LOCKS)]:
+            info = game._file(target, LIMITS[row["kind"]])
+            if not info or info.st_size != row.get("size", info.st_size):
+                return None
+            identity = game._identity(info)
+            tag = identity, row.get("sha256"), row["mime"]
+            record = self.verified.get(target)
+            if record and record[0] == tag:
+                return info if record[1] else None
+            valid = _matches_cache(target, row, identity)
+            if valid is not None:
+                self.verified[target] = tag, valid
+            return info if valid else None
+
+    def _available_source(self, row):
+        """Look only on disk. This path never takes a download lock or initiates a fetch."""
+        if "path" in row:
+            path = game._local_path(str(row["path"]))
+            info = game._file(path)
+            if not info:
+                return None
+            revision = _local_revision(path, info)
+            if row.get("revision") and revision != row["revision"]:
+                return None  # The catalog still describes the pre-update file.
+        else:
+            if not row.get("sha256") or not row.get("size"):
+                return None
+            try:
+                path = _website_target(self.directory, row)
+            except (FileNotFoundError, ValueError):
+                return None
+            info = self._cached_website(row, path)
+            if not info:
+                return None
+            revision = row.get("revision") or row.get("sha256") or _local_revision(path, info)
+        return path, info, revision
+
     def describe(self, rows, selection):
         items = []
+        previews = {}
         base = "/api/media/background/"
         for row in rows.values():
             item = {key: row[key] for key in ("id", "title", "source", "kind")}
             item["url"] = base + row["id"]
-            item["revision"] = row.get("revision", "")
+            source = self._available_source(row)
+            item["revision"] = row.get("revision") or (source[2] if source else row.get("sha256", ""))
+            size = source[1].st_size if source else row.get("size")
+            if type(size) is int and size > 0:
+                item["bytes"] = size
+            if "path" not in row:
+                item["cached"] = source is not None
+            if row.get("description"):
+                item["description"] = row["description"]
+            elif (row["kind"] == "image" and "url" in row and row.get("width") and row.get("height")):
+                item["description"] = f"{row['width']} × {row['height']} 像素 · {thumbnails.FORMATS[row['mime']]}"
+            if (row["kind"] == "image" and row["mime"] in thumbnails.FORMATS and thumbnails.Image is not None
+                    and source and source[1].st_size <= thumbnails.MAX_BYTES):
+                previews[row["id"]] = "/api/media/preview/" + row["id"] + "?v=" + source[2]
             if not row.get("automatic", True):
                 item["automatic"] = False
             poster = rows.get(row.get("posterId"))
             if poster and poster["kind"] == "image":
                 item["poster"] = base + poster["id"]
             items.append(item)
+        for item in items:
+            row = rows[item["id"]]
+            origin = row["id"] if row["kind"] == "image" else row.get("posterId")
+            if origin in previews:
+                item["previewUrl"] = previews[origin]
         eligible = [row for row in rows.values() if row.get("automatic", True)]
         fallback = next((row for row in eligible if row["kind"] == "image"), next(iter(eligible), None))
         active = selection if selection in rows else fallback["id"] if fallback else None
         return {"items": items, "selection": selection, "activeId": active}
+
+    def preview(self, rows, identifier):
+        """Resolve the catalog's static image ID to a local thumbnail and its MIME type."""
+        row = rows.get(identifier) if isinstance(identifier, str) else None
+        if not row or row["kind"] != "image" or row["mime"] not in thumbnails.FORMATS:
+            raise FileNotFoundError
+        source = self._available_source(row)
+        if not source or source[1].st_size > thumbnails.MAX_BYTES:
+            raise FileNotFoundError
+        path, info, revision = source
+        return thumbnails.thumbnail(self.directory / "previews", identifier, revision, path, row["mime"], info)
 
     def media(self, rows, identifier):
         row = rows.get(identifier)
@@ -156,34 +256,20 @@ class BackgroundLibrary:
             raise FileNotFoundError
         if "path" in row:
             return Path(row["path"]), row["mime"]
-        if not identifier.startswith("web.") or not official_url(row["url"]):
-            raise FileNotFoundError
-        digest = hashlib.sha256(row["url"].encode()).hexdigest()[:24]
-        target = self.directory / "website" / (digest + FORMATS[row["mime"]])
+        target = _website_target(self.directory, row)
         with self.lock:
-            guard = self.download_locks.setdefault(digest, threading.Lock())
+            guard = self.download_locks.setdefault(target, threading.Lock())
         with guard:
-            info = game._file(target, LIMITS[row["kind"]])
-            if info and info.st_size == row.get("size", info.st_size):
-                identity = game._identity(info), row.get("sha256")
-                if self.verified.get(digest) == identity:
-                    return target, row["mime"]
-                with target.open("rb") as cached:
-                    if valid_header(cached.read(64), row["mime"]):
-                        cached.seek(0)
-                        checksum = hashlib.sha256()
-                        for block in iter(lambda: cached.read(256 * 1024), b""):
-                            checksum.update(block)
-                        if not row.get("sha256") or checksum.hexdigest() == row["sha256"]:
-                            self.verified[digest] = identity
-                            return target, row["mime"]
-            if time.monotonic() < self.failed_at.get(digest, 0):
+            if self._cached_website(row, target):
+                return target, row["mime"]
+            if time.monotonic() < self.failed_at.get(target, 0):
                 raise FileNotFoundError
             try:
-                download(row, target)
+                identity = download(row, target)
             except (OSError, ValueError, http.client.HTTPException) as exc:
-                self.failed_at[digest] = time.monotonic() + 15
+                self.failed_at[target] = time.monotonic() + 15
                 logging.warning("Official background %s unavailable: %s", identifier, exc)
                 raise FileNotFoundError from exc
-            self.verified[digest] = game._identity(target.stat()), row.get("sha256")
+            with _VERIFY_LOCKS[hash(target) % len(_VERIFY_LOCKS)]:
+                self.verified[target] = (identity, row.get("sha256"), row["mime"]), True
             return target, row["mime"]

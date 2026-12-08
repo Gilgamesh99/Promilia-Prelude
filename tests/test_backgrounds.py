@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import unittest
@@ -11,6 +12,8 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import thumbnails
+import website_art
 from application import Application
 from backgrounds import BackgroundLibrary, OfficialRedirect
 from local_server import LocalServer
@@ -176,3 +179,210 @@ class BackgroundTest(unittest.TestCase):
             self.assertEqual(scan.call_count, 3)
             self.assertEqual(library.describe(empty, "launcher.current"),
                              {"items": [], "selection": "launcher.current", "activeId": None})
+
+    def test_uncached_website_list_and_selection_never_fetch_originals(self):
+        rows = {r["id"]: r for r in website_art.artwork({}, self.root)}
+        library = self.app.backgrounds
+        with (patch.object(self.app, "background_catalog", return_value=rows),
+              patch("socket.socket.connect", side_effect=AssertionError("network access")),
+              patch("backgrounds.download", side_effect=AssertionError("original download")),
+              patch("thumbnails._render", side_effect=AssertionError("eager thumbnail"))):
+            listing = self.app.handle("backgrounds.list", {})
+            for item in listing["items"]:
+                identifier = item["id"]
+                self.assertFalse(item["cached"])
+                self.assertEqual(item["bytes"], rows[identifier]["size"])
+                if item["kind"] == "image":
+                    row = rows[identifier]
+                    self.assertIn(f"{row['width']} × {row['height']}", item["description"])
+                self.assertNotIn("previewUrl", item)
+                selected = self.app.handle("backgrounds.select", {"id": identifier})
+                self.assertEqual(selected["items"], listing["items"])
+                with self.assertRaises(FileNotFoundError):
+                    library.preview(rows, identifier)
+            self.assertFalse((library.directory / "website").exists())
+            self.assertFalse((library.directory / "previews").exists())
+
+    def test_pending_explicit_download_does_not_block_or_fetch_during_selection(self):
+        poster = next(r for r in website_art.artwork({}, self.root) if r["id"] == "web.home-kv")
+        rows = {poster["id"]: poster}
+        payload = {"id": poster["id"]}
+        started, release = threading.Event(), threading.Event()
+
+        def wait_for_network(*args, **kwargs):
+            started.set()
+            release.wait(15)
+            raise OSError("offline")
+
+        def browse():
+            selected = self.app.handle("backgrounds.select", payload)
+            self.assertNotIn("previewUrl", selected["items"][0])
+            self.assertFalse(selected["items"][0]["cached"])
+            with self.assertRaises(FileNotFoundError):
+                self.app.backgrounds.preview(rows, poster["id"])
+
+        opener = Mock()
+        opener.open.side_effect = wait_for_network
+        with (patch.object(self.app, "background_catalog", return_value=rows),
+              patch("urllib.request.build_opener", return_value=opener), ThreadPoolExecutor(2) as workers):
+            fetching = workers.submit(self.app.handle, "backgrounds.cache", payload)
+            try:
+                self.assertTrue(started.wait(3))
+                workers.submit(browse).result(timeout=3)
+                self.assertFalse(fetching.done())
+            finally:
+                release.set()
+            with self.assertRaises(FileNotFoundError):
+                fetching.result(timeout=3)
+            opener.open.assert_called_once()
+
+    @unittest.skipIf(thumbnails.Image is None, "requires Pillow")
+    def test_http_preview_serves_only_the_static_thumbnail(self):
+        original = self.rows["launcher.current"]["path"]
+        thumbnails.Image.new("RGB", (1920, 1080), "#baddad").save(original)
+        rows = self.rows | {r["id"]: r for r in website_art.artwork({}, self.root)}
+        with (patch.object(self.app, "background_catalog", return_value=rows),
+              patch.object(self.app.backgrounds, "media", side_effect=AssertionError("original media")),
+              patch("backgrounds.download", side_effect=AssertionError("original download")),
+              LocalServer(self.app, self.root) as server):
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                item = self.app.handle("backgrounds.select", {"id": "game.scene"})["items"][1]
+                url = server.url + item["previewUrl"]
+                with opener.open(url) as response:
+                    body = response.read()
+                    self.assertEqual(response.headers["Content-Type"], "image/webp")
+                with thumbnails.Image.open(io.BytesIO(body)) as decoded:
+                    self.assertEqual(decoded.size, (400, 225))
+                self.assertLess(len(body), original.stat().st_size)
+                with opener.open(urllib.request.Request(url, method="HEAD")) as response:
+                    self.assertEqual((int(response.headers["Content-Length"]), response.read()), (len(body), b""))
+                for identifier in ("game.scene", "web.home-kv", "missing"):
+                    with self.assertRaises(urllib.error.HTTPError) as failure:
+                        opener.open(server.url + "/api/media/preview/" + identifier)
+                    self.assertEqual(failure.exception.code, 404)
+                    failure.exception.close()
+            finally:
+                server.shutdown()
+                worker.join()
+
+    @unittest.skipIf(thumbnails.Image is None, "requires Pillow")
+    def test_verified_website_poster_and_video_metadata_work_offline(self):
+        artwork = website_art.artwork({}, self.root)
+        poster = next(r for r in artwork if r["id"] == "web.home-kv")
+        clip = next(r for r in artwork if r["id"] == "web.home-kv-loop")
+        encoded = io.BytesIO()
+        thumbnails.Image.new("RGB", (1920, 1080), "#30486a").save(encoded, "JPEG")
+        jpeg = encoded.getvalue()
+        poster = poster | {"size": len(jpeg), "sha256": hashlib.sha256(jpeg).hexdigest(), "description": "测试海报"}
+        clip = clip | {"size": len(self.data), "sha256": hashlib.sha256(self.data).hexdigest()}
+        rows = {r["id"]: r for r in (clip, poster)}  # The poster follows its video in the catalog.
+        cache = self.root / "website"
+        cache.mkdir()
+        for row, data, suffix in ((clip, self.data, ".mp4"), (poster, jpeg, ".jpg")):
+            target = cache / (hashlib.sha256(row["url"].encode()).hexdigest()[:24] + suffix)
+            target.write_bytes(data)
+        library = BackgroundLibrary(self.root)
+        with (patch("socket.socket.connect", side_effect=AssertionError("network access")),
+              patch("backgrounds.download", side_effect=AssertionError("original download"))):
+            video, image = library.describe(rows, "auto")["items"]
+            self.assertTrue(video["cached"] and image["cached"])
+            self.assertEqual((video["bytes"], image["bytes"], image["description"]),
+                             (len(self.data), len(jpeg), poster["description"]))
+            self.assertEqual(video["previewUrl"], image["previewUrl"])
+            self.assertEqual(image["previewUrl"], "/api/media/preview/web.home-kv?v=" + poster["sha256"])
+            path, mime = library.preview(rows, poster["id"])
+            with thumbnails.Image.open(path) as result:
+                self.assertEqual((result.size, result.format, mime), ((400, 225), "WEBP", "image/webp"))
+                self.assertAlmostEqual(result.getpixel((200, 100))[2], 106, delta=5)
+            with self.assertRaises(FileNotFoundError):
+                library.preview(rows, clip["id"])
+            self.assertEqual(BackgroundLibrary(self.root).preview(rows, poster["id"]), (path, mime))
+            with target.open("r+b") as changed:  # Same header and length, wrong digest.
+                changed.seek(-3, 2)
+                octet = changed.read(1)[0]
+                changed.seek(-1, 1)
+                changed.write(bytes([octet ^ 1]))
+            video, image = library.describe(rows, "auto")["items"]
+            self.assertTrue(video["cached"])
+            self.assertFalse(image["cached"])
+            for item in (video, image):
+                self.assertNotIn("previewUrl", item)
+            with self.assertRaises(FileNotFoundError):
+                library.preview(rows, poster["id"])  # Even if its previous thumbnail still exists.
+
+    @unittest.skipIf(thumbnails.Image is None, "requires Pillow")
+    def test_local_preview_is_shared_atomically_and_tracks_revision(self):
+        library = self.app.backgrounds
+        image_id = "launcher.current"
+        original = self.rows[image_id]["path"]
+        rows = list(self.rows.values())
+        thumbnails.Image.new("RGB", (1920, 1080), "#773311").save(original)
+        with (patch("launcher_art.artwork", return_value=rows), patch("game_art.artwork", return_value=[]),
+              patch("website_art.artwork", return_value=[]), patch("extracted_art.artwork", return_value=[]),
+              patch("backgrounds.download", side_effect=AssertionError("original download"))):
+            catalog = library.catalog({})
+            image, video = library.describe(catalog, "auto")["items"]
+            self.assertEqual(image["bytes"], original.stat().st_size)
+            self.assertEqual(video["previewUrl"], image["previewUrl"])
+            self.assertEqual(image["previewUrl"], f"/api/media/preview/{image_id}?v={image['revision']}")
+            self.assertFalse((library.directory / "previews").exists())
+            with patch("thumbnails._render", wraps=thumbnails._render) as render, ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(lambda i: library.preview(catalog, image_id), range(16)))
+            self.assertEqual(len(set(results)), 1)
+            self.assertEqual(render.call_count, 1)
+            path, mime = results[0]
+            stamp = path.stat().st_mtime_ns
+            with patch("thumbnails._render", side_effect=AssertionError("re-encoded unchanged preview")):
+                self.assertEqual(BackgroundLibrary(library.directory).preview(catalog, image_id), (path, mime))
+                self.assertEqual(path.stat().st_mtime_ns, stamp)
+            path.write_bytes(b"incomplete thumbnail")
+            self.assertEqual(library.preview(catalog, image_id), (path, mime))
+            with thumbnails.Image.open(path) as decoded:
+                self.assertEqual(decoded.size, (400, 225))
+            thumbnails.Image.new("RGB", (1440, 900), "#222266").save(original)
+            with self.assertRaises(FileNotFoundError):
+                library.preview(catalog, image_id)
+            updated = library.catalog({}, refresh=True)
+            self.assertNotEqual(library.describe(updated, "auto")["items"][0]["previewUrl"], image["previewUrl"])
+            fresh, _ = library.preview(updated, image_id)
+            self.assertNotEqual(fresh, path)
+            with thumbnails.Image.open(fresh) as decoded:
+                self.assertEqual(decoded.size, (384, 240))
+            self.assertEqual(list(library.directory.rglob("*.tmp")), [])
+            original.unlink()
+            self.assertNotIn("previewUrl", library.describe(updated, "auto")["items"][0])
+            for invalid in (image_id, "game.scene", "../poster.jpg", str(original)):
+                with self.assertRaises(FileNotFoundError):
+                    library.preview(updated, invalid)
+
+    @unittest.skipIf(thumbnails.Image is None, "requires Pillow")
+    def test_exif_rotation_and_pixel_limits(self):
+        library = self.app.backgrounds
+        image_id = "launcher.current"
+        original = self.rows[image_id]["path"]
+        orientation = thumbnails.Image.Exif()
+        orientation[274] = 6
+        thumbnails.Image.new("RGB", (1600, 1000)).save(original, exif=orientation)
+        with patch("thumbnails.MAX_PIXELS", 1_000_000), patch.object(thumbnails.Image.Image, "thumbnail") as resize:
+            with self.assertRaises(FileNotFoundError):
+                library.preview(self.rows, image_id)
+            resize.assert_not_called()
+        path, _ = library.preview(self.rows, image_id)
+        with thumbnails.Image.open(path) as result:
+            self.assertEqual(result.size, (150, 240))
+        original.write_bytes(b"not an image")
+        with self.assertRaises(FileNotFoundError):
+            library.preview(self.rows, image_id)
+        self.assertEqual(list(library.directory.rglob("*.tmp")), [])
+
+    def test_source_checkout_runs_without_pillow(self):
+        self.rows["launcher.current"]["path"].write_bytes(b"local source")
+        with patch("thumbnails.Image", None):
+            items = self.app.backgrounds.describe(self.rows, "game.scene")["items"]
+            self.assertTrue(all("previewUrl" not in item for item in items))
+            self.assertEqual(items[0]["bytes"], len(b"local source"))
+            with self.assertRaisesRegex(FileNotFoundError, "Pillow"):
+                self.app.backgrounds.preview(self.rows, "launcher.current")

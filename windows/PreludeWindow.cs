@@ -10,7 +10,9 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class PreludeWindow : Form
 {
     private const string Brand = "星原序曲 · Promilia Prelude";
-    private static readonly Color ShellColor = Color.FromArgb(29, 34, 48);
+    private static readonly Color DarkPaper = Color.FromArgb(32, 33, 31);
+    private static readonly Color LightPaper = Color.FromArgb(246, 243, 237);
+    private bool lightTheme;
     private readonly Uri address;
     private readonly string profile;
     private readonly WebView2 browser = new WebView2();
@@ -18,10 +20,11 @@ internal sealed class PreludeWindow : Form
     private bool closing;
     private int exitCode;
 
-    private PreludeWindow(Uri address, string profile)
+    private PreludeWindow(Uri address, string profile, bool lightTheme)
     {
         this.address = address;
         this.profile = profile;
+        this.lightTheme = lightTheme;
         Text = Brand;
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.Manual;
@@ -34,8 +37,7 @@ internal sealed class PreludeWindow : Form
             Size = FitToScreen(1280, 850, scale, work);
         }
         Location = new Point(work.Left + (work.Width - Width) / 2, work.Top + (work.Height - Height) / 2);
-        BackColor = SystemInformation.HighContrast ? SystemColors.Window : ShellColor;
-        browser.DefaultBackgroundColor = BackColor;
+        ApplyAppearance(lightTheme);
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
         Shown += Initialize;
@@ -47,12 +49,34 @@ internal sealed class PreludeWindow : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
-        if (SystemInformation.HighContrast) return;
-        // Windows 10 supports the dark caption, and Windows 11 also accepts a custom caption color.
-        int enabled = 1;
-        DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int));
-        int color = ColorTranslator.ToWin32(ShellColor);
-        DwmSetWindowAttribute(Handle, 35, ref color, sizeof(int));
+        ApplyAppearance(lightTheme);
+    }
+
+    private void ApplyAppearance(bool light)
+    {
+        lightTheme = light;
+        bool highContrast = SystemInformation.HighContrast;
+        BackColor = highContrast ? SystemColors.Window : (light ? LightPaper : DarkPaper);
+        browser.DefaultBackgroundColor = BackColor;
+        if (!IsHandleCreated) return;
+        int darkCaption = light || highContrast ? 0 : 1;
+        int captionColor = highContrast ? -1 : ColorTranslator.ToWin32(BackColor);
+        DwmSetWindowAttribute(Handle, 20, ref darkCaption, sizeof(int));
+        DwmSetWindowAttribute(Handle, 35, ref captionColor, sizeof(int));
+    }
+
+    protected override void OnSystemColorsChanged(EventArgs args)
+    {
+        base.OnSystemColorsChanged(args);
+        if (browser != null) ApplyAppearance(lightTheme);
+    }
+
+    private static bool StartsLight(string mode)
+    {
+        if (mode != "system") return mode == "light";
+        object value = Microsoft.Win32.Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1);
+        return !Object.Equals(value, 0);
     }
 
     private static Size FitToScreen(int width, int height, float scale, Rectangle work)
@@ -111,8 +135,14 @@ internal sealed class PreludeWindow : Form
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
-            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
             core.Settings.AreHostObjectsAllowed = false;
+            core.WebMessageReceived += (s, e) => {
+                if (!IsLocalPage(e.Source)) return;
+                string message = e.WebMessageAsJson;
+                if (message == "\"appearance:light\"") ApplyAppearance(true);
+                else if (message == "\"appearance:dark\"") ApplyAppearance(false);
+            };
 
             // Apply the origin check to document loads; the news feed may still use HTTPS images.
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
@@ -160,7 +190,7 @@ internal sealed class PreludeWindow : Form
     private static int Main(string[] args)
     {
         Uri local;
-        if (args.Length != 2 || !Uri.TryCreate(args[0], UriKind.Absolute, out local) ||
+        if ((args.Length != 2 && args.Length != 3) || !Uri.TryCreate(args[0], UriKind.Absolute, out local) ||
             local.Scheme != Uri.UriSchemeHttp || local.Host != "127.0.0.1" || local.UserInfo.Length != 0 ||
             String.IsNullOrWhiteSpace(args[1])) return 2;
         try
@@ -168,7 +198,7 @@ internal sealed class PreludeWindow : Form
             string userData = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var window = new PreludeWindow(local, userData))
+            using (var window = new PreludeWindow(local, userData, StartsLight(args.Length == 3 ? args[2] : "dark")))
             {
                 Application.Run(window);
                 return window.exitCode;
