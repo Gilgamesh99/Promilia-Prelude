@@ -27,8 +27,12 @@ function copyFrame(source, canvas, maxEdge) {
   const scale = Math.min(1, maxEdge / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  try { canvas.getContext('2d').drawImage(source, 0, 0, w, h); return true; }
-  catch { return false; }
+  try {
+    const context = canvas.getContext('2d');
+    context.clearRect(0, 0, w, h);
+    context.drawImage(source, 0, 0, w, h);
+    return true;
+  } catch { return false; }
 }
 const isWebsiteArt = item => item.id.startsWith('web.') || item.source.includes('官网');
 
