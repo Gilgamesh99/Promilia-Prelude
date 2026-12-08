@@ -165,7 +165,8 @@ internal sealed class PreludeWindow : Form
             };
             core.LaunchingExternalUriScheme += (s, e) => e.Cancel = true;
             core.NavigationCompleted += (s, e) => {
-                if (closing || (loaded && e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)) return;
+                // Refresh can replace the first document before any navigation has completed.
+                if (closing || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
                 if (!e.IsSuccess || e.HttpStatusCode >= 400) { Fail(); return; }
                 loaded = true;
             };
