@@ -24,7 +24,7 @@ def browser_window(url):
         raise OSError("无法打开桌面窗口，请检查系统默认浏览器或安装 Microsoft Edge WebView2 Runtime。")
 
 
-def app_window(url, directory, theme="dark"):
+def app_window(url, directory, theme="light"):
     if sys.platform == "win32":
         root = Path(__file__).resolve().parent
         folder = root / ("window_runtime" if getattr(sys, "frozen", False) else "build/native-window")

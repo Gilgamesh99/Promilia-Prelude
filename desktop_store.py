@@ -11,7 +11,8 @@ import records
 
 PATH_KEYS = ("gameDir", "launcherDir", "screenshotDir", "artworkDir")
 BACKUP_FORMAT = "promilia-prelude/backup"
-APPEARANCE = {"theme": ("dark", "light", "system"), "rail": ("expanded", "compact")}
+APPEARANCE = {"theme": ("light", "dark", "system"), "rail": ("expanded", "compact"), "material": ("glass", "solid")}
+DEFAULT_APPEARANCE = {name: choices[0] for name, choices in APPEARANCE.items()}
 
 
 def iso_time(seconds):
@@ -114,9 +115,9 @@ class DesktopStore:
 
     @staticmethod
     def saved_appearance(db):
-        result = {name: choices[0] for name, choices in APPEARANCE.items()}
-        for name, value in db.execute("SELECT name, value FROM desktop_settings WHERE name IN ('theme', 'rail')"):
-            if value in APPEARANCE[name]:
+        result = DEFAULT_APPEARANCE.copy()
+        for name, value in db.execute("SELECT name, value FROM desktop_settings"):
+            if name in APPEARANCE and value in APPEARANCE[name]:
                 result[name] = value
         return result
 
@@ -221,8 +222,7 @@ class DesktopStore:
                 or type(archive.get("version")) is not int or archive["version"] != 1):
             raise ValueError("请选择星原序曲导出的版本 1 完整备份。")
         background = background_preference(archive.get("background", "auto"))
-        appearance = {name: choices[0] for name, choices in APPEARANCE.items()}
-        appearance.update(appearance_preferences(archive.get("appearance", {})))
+        appearance = DEFAULT_APPEARANCE | appearance_preferences(archive.get("appearance", {}))
         prefs = path_preferences(archive.get("settings"))
         prefs.setdefault("artworkDir", "")  # v1.0 backups contain the three installation paths.
         if set(prefs) != set(PATH_KEYS) or not isinstance(archive.get("records"), dict):

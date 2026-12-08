@@ -28,10 +28,15 @@ body.viewing-wallpaper #scene-frame .wallpaper-media { object-fit: contain; obje
 }
 .framing-sample > :is(canvas, img) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .framing-sample .framing-guide { position: absolute; inset: 0 auto auto 0; transform-origin: top left; pointer-events: none; }
+.framing-rail {
+  position: absolute; inset: 0 auto 0 0; display: grid; place-items: center; overflow: hidden; pointer-events: none;
+  border-right: 1px dashed #fff; color: #fff; background: repeating-linear-gradient(135deg, #19233680 0 3px, #19233659 3px 7px);
+  font: 600 10px/1 var(--font-ui); writing-mode: vertical-rl; letter-spacing: .12em; text-shadow: 0 1px 3px #0d1628;
+}
 .framing-safe-title { position: absolute; margin: 0; font-family: var(--font-display); }
 .framing-safe-subtitle { white-space: nowrap; }
 .framing-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--media-ink, #fff); font-size: 12px; }
-.framing-sample:not(.has-art) > .framing-guide { visibility: hidden; }
+.framing-sample:not(.has-art) > :is(.framing-guide, .framing-rail) { visibility: hidden; }
 .framing-sample.is-editing { touch-action: none; cursor: crosshair; }
 .framing-marker {
   position: absolute; left: clamp(7px, var(--cover-focus-x), calc(100% - 7px)); top: clamp(7px, var(--cover-focus-y), calc(100% - 7px));

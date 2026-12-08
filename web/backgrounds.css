@@ -1,4 +1,6 @@
-/* One resident image or video supplies the stage, page ambience and full-size view. */
+/* The rail overlaps the left edge of the same cover. Its grid track is absent in drawer mode. */
+:root { --scene-rail-overlap: 0px; --scene-fade-depth: clamp(54px, 12vh, 108px); }
+@media (min-width: 741px) { :root { --scene-rail-overlap: var(--rail-width); } }
 .scene-frame {
   --cover-pad: var(--gutter);
   --art-ink: #fbfcff;
@@ -10,11 +12,14 @@
 }
 .wallpaper-media { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 40%; }
 body[data-page='home'] .scene-frame { isolation: isolate; margin-inline: calc(-1 * var(--cover-bleed)); }
-body:not([data-page='home'], .viewing-wallpaper) .scene-frame .wallpaper {
-  inset: auto 0 0; height: var(--header-height); opacity: .085;
-  filter: blur(8px); mask-image: radial-gradient(ellipse 65% 72% at 75% 43%, #000, transparent 88%);
+body[data-page='home']:not(.viewing-wallpaper) .scene-frame > .wallpaper, .framing-aperture {
+  inset-inline-start: calc(0px - var(--scene-rail-overlap));
 }
-html[data-theme='light'] body:not([data-page='home'], .viewing-wallpaper) .scene-frame .wallpaper { opacity: .055; }
+html[data-effective-material='glass'] :where(body[data-page='home']:not(.viewing-wallpaper)) .window-scene[data-ready] ~ .app-shell .scene-frame > .wallpaper {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--scene-fade-depth)), transparent);
+}
+/* The global sampled scene supplies depth on archive pages while the original stays resident for full view. */
+body:not([data-page='home'], .viewing-wallpaper) .scene-frame > .wallpaper { visibility: hidden; }
 
 .hero {
   position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto;

@@ -4,6 +4,7 @@ import copy
 import http.client
 import json
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -11,10 +12,12 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import native
 import website_art
 from application import Application
 from desktop_store import DesktopStore
@@ -54,26 +57,62 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(store.settings(), archive["settings"])
 
     def test_appearance_partial_update_reopen_and_archive_compatibility(self):
-        initial = {"theme": "dark", "rail": "expanded"}
+        initial = {"theme": "light", "rail": "expanded", "material": "glass"}
         self.assertEqual(self.app.store.appearance(), initial)
         self.app.handle("appearance.set", {"theme": "system"})
-        chosen = self.app.handle("appearance.set", {"rail": "compact"})
-        self.assertEqual(chosen, {"theme": "system", "rail": "compact"})
+        self.app.handle("appearance.set", {"rail": "compact"})
+        chosen = self.app.handle("appearance.set", {"material": "solid"})
+        self.assertEqual(chosen, {"theme": "system", "rail": "compact", "material": "solid"})
         self.assertEqual(DesktopStore(self.root).appearance(), chosen)
-        archive = self.app.store.export()
+        archive = self.app.handle("backup.export", {})
         self.assertEqual(archive["appearance"], chosen)
-        for change in ({"theme": "invalid", "rail": "expanded"}, {"rail": []}, {"folder": "somewhere"}):
-            with self.assertRaises(ValueError):
-                self.app.handle("appearance.set", change)
-        with self.assertRaises(ValueError):
-            self.app.store.restore(archive | {"appearance": {"theme": None}})
-        self.assertEqual(self.app.store.appearance(), chosen)
+        for change in ({"theme": "invalid", "rail": "expanded"}, {"rail": []}, {"folder": "somewhere"},
+                       {"theme": "dark", "material": "acrylic"}, {"material": None}, {"material": {}}):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    self.app.handle("appearance.set", change)
+                with self.assertRaises(ValueError):
+                    self.app.handle("backup.import", {"backup": archive | {"appearance": change}})
+                self.assertEqual(self.app.store.appearance(), chosen)
         legacy = dict(archive)
         del legacy["appearance"]
-        self.app.store.restore(legacy)
+        self.app.handle("backup.import", {"backup": legacy})
         self.assertEqual(self.app.store.appearance(), initial)
-        self.app.store.restore(archive)
+        self.app.handle("backup.import", {"backup": archive})
         self.assertEqual(self.app.store.appearance(), chosen)
+
+    def test_v14_database_and_backup_theme_preferences(self):
+        for theme in (None, "dark", "light", "system"):
+            with self.subTest(theme=theme):
+                directory = self.root / (theme or "unselected")
+                directory.mkdir()
+                # v1.4 wrote the theme row only when selected, but always exported a theme.
+                with closing(sqlite3.connect(directory / "prelude.sqlite3")) as db, db:
+                    db.execute("CREATE TABLE desktop_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                    db.execute("INSERT INTO desktop_settings VALUES ('rail', 'compact')")
+                    if theme is not None:
+                        db.execute("INSERT INTO desktop_settings VALUES ('theme', ?)", (theme,))
+                upgraded = Application(directory)
+                expected = {"theme": theme or "light", "rail": "compact", "material": "glass"}
+                self.assertEqual(upgraded.store.appearance(), expected)
+                archive = upgraded.store.export() | {"appearance": {"theme": theme or "dark", "rail": "compact"}}
+                upgraded.handle("appearance.set", {"material": "solid"})
+                upgraded.handle("backup.import", {"backup": archive})
+                self.assertEqual(DesktopStore(directory).appearance(), expected | {"theme": theme or "dark"})
+
+    def test_concurrent_appearance_updates_preserve_each_field(self):
+        changes = ({"theme": "dark"}, {"rail": "compact"}, {"material": "solid"})
+        ready = threading.Barrier(len(changes))
+
+        def save(change):
+            ready.wait(timeout=5)
+            return self.app.handle("appearance.set", change)
+
+        with ThreadPoolExecutor(max_workers=len(changes)) as pool:
+            for change, saved in zip(changes, pool.map(save, changes)):
+                key, value = next(iter(change.items()))
+                self.assertEqual(saved[key], value)
+        self.assertEqual(DesktopStore(self.root).appearance(), {"theme": "dark", "rail": "compact", "material": "solid"})
 
     def test_frame_backup_is_portable_and_rolls_back_all_sections_on_bad_coordinates(self):
         row = next(r for r in website_art.artwork({}, self.root) if r["id"] == "web.abby")
@@ -246,7 +285,7 @@ class DesktopTest(unittest.TestCase):
             try:
                 server.open_window()
                 activate_existing(server.url)
-                start.assert_called_once_with(server.url, self.root, "dark")
+                start.assert_called_once_with(server.url, self.root, "light")
                 focus.assert_called_once_with(window.pid)
                 closed.set()
                 deadline = time.monotonic() + 3
@@ -259,6 +298,18 @@ class DesktopTest(unittest.TestCase):
                 closed.set()
                 server.shutdown()
                 worker.join(4)
+
+    def test_native_window_starts_with_the_saved_theme(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        with (LocalServer(self.app, web) as server, patch("native.sys.platform", "win32"),
+              patch.object(Path, "is_file", return_value=True), patch("native.subprocess.Popen", return_value=None) as start):
+            for theme in ("dark", "system", "light"):
+                self.app.handle("appearance.set", {"theme": theme})
+                server.open_window()
+                self.assertEqual(start.call_args.args[0][1:],
+                                 [server.url + "/?window=desktop", str(self.root / "Window"), theme])
+            native.app_window(server.url, self.root)
+            self.assertEqual(start.call_args.args[0][-1], "light")
 
     def test_unavailable_native_runtime_falls_back_to_the_same_local_page(self):
         opened = threading.Event()
@@ -305,27 +356,57 @@ class DesktopTest(unittest.TestCase):
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def api(action, payload):
+                body = json.dumps({"action": action, "payload": payload}).encode()
+                headers = {"Content-Type": "application/json", "X-Prelude-Key": server.key}
+                request = urllib.request.Request(server.url + "/api", body, headers)
+                with opener.open(request, timeout=4) as response:
+                    return json.load(response)["data"]
+
             try:
-                self.app.handle("appearance.set", {"theme": "light", "rail": "compact"})
-                with opener.open(server.url, timeout=4) as response:
-                    page = response.read().decode()
-                    self.assertIn('data-mode="light" data-rail="compact"', page)
-                    self.assertLess(page.index("appearance.js"), page.index("style.css"))
-                    self.assertIn(server.key, page)
-                    self.assertIn("/lifecycle.js", page)
-                    self.assertNotIn("__PRELUDE_KEY__", page)
+                expected = {"theme": "light", "rail": "expanded", "material": "glass"}
+                routes = (("/", {}),
+                          ("/?window=desktop", {"theme": "dark", "rail": "compact", "material": "solid"}),
+                          ("/index.html", {"theme": "system", "material": "glass"}))
+                for route, change in routes:
+                    expected.update(change)
+                    if change:
+                        self.assertEqual(api("appearance.set", change), expected)
+                    with opener.open(server.url + route, timeout=4) as response:
+                        page = response.read().decode()
+                    root = page.split("<html", 1)[1].split(">", 1)[0]
+                    self.assertIn(f'data-mode="{expected["theme"]}"', root)
+                    self.assertIn(f'data-theme="{expected["theme"]}"', root)
+                    self.assertIn(f'data-rail="{expected["rail"]}"', root)
+                    self.assertIn(f'data-material="{expected["material"]}"', root)
+                    self.assertNotIn("__PRELUDE_", page)
+                self.assertLess(page.index("appearance.js"), page.index("style.css"))
+                self.assertIn(server.key, page)
+                self.assertIn("/lifecycle.js", page)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    api("appearance.set", {"theme": "light", "material": False})
+                with caught.exception as response:
+                    self.assertEqual(response.code, 400)
+                    self.assertFalse(json.load(response)["ok"])
+                with patch.object(self.app, "installation", return_value={}):
+                    state = api("state", {})
+                self.assertEqual(state["appearance"], expected)
+                self.assertEqual(state["version"], "1.5.0")
                 request = urllib.request.Request(server.url + "/api", data=b'{"action":"accounts.list"}',
                     headers={"Content-Type": "application/json"})
                 with self.assertRaises(urllib.error.HTTPError) as caught:
                     opener.open(request, timeout=4)
-                self.assertEqual(caught.exception.code, 403)
+                with caught.exception as response:
+                    self.assertEqual(response.code, 403)
                 request.add_header("X-Prelude-Key", server.key)
                 with opener.open(request, timeout=4) as response:
                     self.assertTrue(json.load(response)["ok"])
                 request.add_header("Origin", "https://example.org")
                 with self.assertRaises(urllib.error.HTTPError) as caught:
                     opener.open(request, timeout=4)
-                self.assertEqual(caught.exception.code, 403)
+                with caught.exception as response:
+                    self.assertEqual(response.code, 403)
             finally:
                 server.shutdown()
                 worker.join(4)

@@ -75,7 +75,10 @@ function coverGuide(sample, stage, el) {
   const subtitle = el('span', 'framing-safe-subtitle');
   title.append(name, subtitle);
   guide.append(title);
-  sample.append(guide);
+  const rail = el('span', 'framing-rail', '导航');
+  rail.title = '导航覆盖范围';
+  rail.hidden = true;
+  sample.append(guide, rail);
   let ruler = null, scheduled = 0, closed = false;
 
   function measureHero() {
@@ -100,7 +103,7 @@ function coverGuide(sample, stage, el) {
       split.append(el('span', 'hero-play', '启动游戏'), el('span', 'launch-options'));
       actions.append(split);
       content.append(heading, actions);
-      hero.append(tools, content);
+      hero.append(el('div', 'wallpaper framing-aperture'), tools, content);
       ruler.append(hero);
       stage.parentElement.append(ruler);
     }
@@ -111,13 +114,18 @@ function coverGuide(sample, stage, el) {
     scheduled = 0;
     if (closed || !sample.getClientRects().length || document.body.classList.contains('viewing-wallpaper')) return;
     const hero = measureHero();
-    const box = (ruler ? hero : stage).getBoundingClientRect();
+    const box = (ruler ? hero.querySelector('.framing-aperture') : stage).getBoundingClientRect();
+    const content = hero.getBoundingClientRect();
     const width = sample.getBoundingClientRect().width;
     if (!box.width || !box.height || !width) return;
     sample.style.aspectRatio = box.width + ' / ' + box.height;
     sample.style.background = getComputedStyle(stage).background;
-    guide.style.width = box.width + 'px';
-    guide.style.height = box.height + 'px';
+    const overlap = Math.max(0, content.left - box.left);
+    const offset = overlap / box.width * 100 + '%';
+    rail.hidden = overlap < 1;
+    rail.style.width = guide.style.left = offset;
+    guide.style.width = content.width + 'px';
+    guide.style.height = content.height + 'px';
     guide.style.transform = 'scale(' + width / box.width + ')';
     const mask = getComputedStyle(hero, '::before');
     guide.style.background = mask.display === 'none' ? 'none' : mask.background;
@@ -125,8 +133,8 @@ function coverGuide(sample, stage, el) {
     title.hidden = !actualTitle;
     if (actualTitle) {
       const rect = actualTitle.getBoundingClientRect(), style = getComputedStyle(actualTitle);
-      title.style.left = rect.left - box.left + 'px';
-      title.style.top = rect.top - box.top + 'px';
+      title.style.left = rect.left - content.left + 'px';
+      title.style.top = rect.top - content.top + 'px';
       title.style.width = rect.width + 'px';
       title.style.font = style.font;
       title.style.letterSpacing = style.letterSpacing;
@@ -150,7 +158,7 @@ function coverGuide(sample, stage, el) {
   resize?.observe(stage.parentElement);
   resize?.observe(sample);
   const changes = new MutationObserver(schedule);
-  changes.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme', 'data-rail']});
+  changes.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme', 'data-rail', 'data-effective-material']});
   changes.observe(document.body, {attributes: true, attributeFilter: ['data-page']});
   const host = document.getElementById('home-stage');
   if (host) changes.observe(host, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden']});
@@ -200,19 +208,22 @@ export function showDialog(dialog) {
 
 export function createBackgrounds({api, el, button, iconButton}) {
   const stage = document.getElementById('wallpaper');
+  const ambient = document.getElementById('ambient-art');
+  const scene = ambient?.parentElement;
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let data = catalogue({items: []});
   let hasCatalogue = false;
   let operation = '', request = null, requestError = null, savingId = '';
   let current = null, pending = null, generation = 0;
   let handoff = null;
+  let paletteTimer = 0, lastPaletteColor;
   let intent = 'auto', autoplayBlocked = false, mediaNote = '';
   const failed = new Set();
   const previewRequests = new Map();
   let library = null, redraw = null, preview = null;
 
   function discard(node) {
-    node.onload = node.onerror = node.onloadeddata = node.onplaying = node.onpause = null;
+    node.onload = node.onerror = node.onloadeddata = node.onplaying = node.onpause = node.onseeked = node.ontimeupdate = null;
     node.remove();
     if (node.tagName === 'VIDEO') {
       node.pause();
@@ -240,6 +251,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     positionFrame(still, current.focus);
     const previous = current.node;
     current.node = still;
+    if (previous.tagName === 'VIDEO') paintScene(still);
     stage.replaceChildren(still);
     discard(previous);
   }
@@ -253,8 +265,11 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const owner = frameOwner(current.item);
     current.ownerId = owner.id;
     current.ownerRevision = owner.revision;
+    const changed = current.focus && (current.focus.x !== owner.focus.x || current.focus.y !== owner.focus.y);
     current.focus = owner.focus;
     positionFrame(current.node, owner.focus);
+    if (scene) positionFrame(scene, owner.focus);
+    if (changed) notifyScenePalette();
   }
 
   function cancelLoad() {
@@ -263,6 +278,67 @@ export function createBackgrounds({api, el, button, iconButton}) {
     clearTimeout(pending.timer);
     discard(pending.node);
     pending = null;
+  }
+
+  function paintScene(frame) {
+    if (!ambient) return false;
+    if (frame && copyFrame(frame, ambient, 320)) {
+      scene.dataset.ready = 'true';
+      if (frame.tagName === 'VIDEO') {
+        current.sceneTime = frame.currentTime;
+        current.sceneStamp = performance.now();
+      }
+      return true;
+    }
+    delete scene.dataset.ready;
+    ambient.width = ambient.height = 1;
+    return false;
+  }
+
+  function refreshVideoScene(node, periodic = false) {
+    if (node !== current?.node || node?.tagName !== 'VIDEO' || node.readyState < 2 || node.seeking || document.hidden || preview) return;
+    if (periodic && (node.paused || motion.matches || document.documentElement.dataset.effectiveMaterial !== 'glass' ||
+        performance.now() - current.sceneStamp < 3000)) return;
+    if (node.currentTime !== current.sceneTime) paintScene(node);
+  }
+
+  // Sample the visible upper-left of the cover for the native caption. The full, untinted frame remains on the canvas.
+  function notifyScenePalette() {
+    let color = null;
+    if (scene?.hasAttribute('data-ready') && current) {
+      const cover = document.body.dataset.page === 'home' && !preview ? stage.getBoundingClientRect() : null;
+      const width = cover?.width || document.documentElement.clientWidth;
+      const height = cover?.height || document.documentElement.clientHeight;
+      const scale = Math.max(width / ambient.width, height / ambient.height);
+      if (scale > 0) {
+        const visibleWidth = width / scale, visibleHeight = height / scale;
+        const left = Math.round((ambient.width - visibleWidth) * current.focus.x / 100);
+        const top = Math.round((ambient.height - visibleHeight) * current.focus.y / 100);
+        const sampleWidth = Math.max(1, Math.round(visibleWidth * .32));
+        const sampleHeight = Math.max(1, Math.round(visibleHeight * .30));
+        const area = [left, top, sampleWidth, sampleHeight].join(',');
+        if (current.paletteArea === area) return;
+        current.paletteArea = area;
+        try {
+          const pixels = ambient.getContext('2d').getImageData(left, top, sampleWidth, sampleHeight).data;
+          let red = 0, green = 0, blue = 0, alpha = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            const weight = pixels[i + 3];
+            red += pixels[i] * weight; green += pixels[i + 1] * weight; blue += pixels[i + 2] * weight; alpha += weight;
+          }
+          if (alpha) color = {r: Math.round(red / alpha), g: Math.round(green / alpha), b: Math.round(blue / alpha)};
+        } catch { /* A frame without readable pixels uses the theme caption. */ }
+      }
+    }
+    if (color === null ? lastPaletteColor === null :
+        lastPaletteColor && color.r === lastPaletteColor.r && color.g === lastPaletteColor.g && color.b === lastPaletteColor.b) return;
+    lastPaletteColor = color;
+    window.dispatchEvent(new CustomEvent('prelude:scene-palette', {detail: color}));
+  }
+
+  function scheduleScenePalette() {
+    clearTimeout(paletteTimer);
+    if (current && !preview && !document.hidden) paletteTimer = window.setTimeout(notifyScenePalette, 160);
   }
 
   function sceneHue(frame) {
@@ -302,7 +378,11 @@ export function createBackgrounds({api, el, button, iconButton}) {
 
   function display(item, node) {
     const previous = current;
-    const hue = sceneHue(node);
+    stopHandoff();
+    current = item ? {item, node} : null;
+    if (current) setResidentFocus();
+    else if (scene) positionFrame(scene, defaultFocus);
+    const hue = sceneHue(paintScene(node) ? ambient : node);
     const palette = document.documentElement.style;
     if (hue === null) {
       palette.removeProperty('--scene-accent');
@@ -311,14 +391,12 @@ export function createBackgrounds({api, el, button, iconButton}) {
       palette.setProperty('--scene-accent', 'hsl(' + hue + ', 44%, 77%)');
       palette.setProperty('--scene-tint', 'hsl(' + hue + ', 23%, 16%)');
     }
-    stopHandoff();
-    current = item ? {item, node} : null;
-    if (current) setResidentFocus();
     stage.dataset.activeId = item ? item.id : '';
     stage.dataset.kind = item ? item.kind : 'gradient';
     if (node) node.classList.add('is-current');
     if (node) stage.replaceChildren(node);
     else stage.replaceChildren();
+    notifyScenePalette();
     if (node && previous?.node.tagName === 'CANVAS' && !motion.matches && !document.hidden) {
       // Only a bounded raster overlaps the newly decoded artwork. The media element stays in its permanent stage.
       const layer = el('div', 'wallpaper wallpaper-handoff');
@@ -487,7 +565,11 @@ export function createBackgrounds({api, el, button, iconButton}) {
         clearTimeout(pending.timer);
         pending = null;
         node.onload = node.onloadeddata = null;
-        if (isVideo) { node.onplaying = sync; node.onpause = sync; }
+        if (isVideo) {
+          node.ontimeupdate = () => refreshVideoScene(node, true);
+          node.onseeked = node.onpause = () => { refreshVideoScene(node); sync(); };
+          node.onplaying = sync;
+        }
         mediaNote = statusFor(item);
         display(item, node);
         if (isVideo) play(item, node);
@@ -610,6 +692,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       dialog.remove();
       document.body.classList.remove('viewing-wallpaper');
       if (parent) parent.hidden = false;
+      refreshVideoScene(current?.node);
       sync();
       const fallback = parent?.querySelector('.background-library-head button') || document.getElementById('open-backgrounds-home');
       restoreFocus(control, fallback);
@@ -1192,7 +1275,10 @@ export function createBackgrounds({api, el, button, iconButton}) {
   const motionChanged = () => { intent = 'auto'; reconcile(); };
   if (motion.addEventListener) motion.addEventListener('change', motionChanged);
   else motion.addListener(motionChanged);
-  document.addEventListener('visibilitychange', reconcile);
+  if (window.ResizeObserver) new ResizeObserver(scheduleScenePalette).observe(stage);
+  else window.addEventListener('hashchange', scheduleScenePalette);
+  window.addEventListener('resize', scheduleScenePalette);
+  document.addEventListener('visibilitychange', () => { refreshVideoScene(current?.node); reconcile(); scheduleScenePalette(); });
   window.addEventListener('online', () => {
     if ((requestError && requestError.operation !== 'frame') || failed.size) update('backgrounds.list', {refresh:true});
   });

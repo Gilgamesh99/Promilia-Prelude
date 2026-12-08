@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-mode="__PRELUDE_MODE__" data-rail="__PRELUDE_RAIL__">
+<html lang="zh-CN" data-mode="__PRELUDE_MODE__" data-theme="__PRELUDE_MODE__" data-rail="__PRELUDE_RAIL__" data-material="__PRELUDE_MATERIAL__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#161c29">
+  <meta name="theme-color" content="#f1f3f6">
   <meta name="prelude-key" content="__PRELUDE_KEY__">
   <title>星原序曲 · Promilia Prelude</title>
   <link rel="icon" type="image/x-icon" href="/icon.ico">
@@ -15,10 +15,12 @@
   <link rel="stylesheet" href="./backgrounds.css">
   <link rel="stylesheet" href="./framing.css">
   <link rel="stylesheet" href="./commands.css">
+  <link rel="stylesheet" href="./material.css">
   <script src="/lifecycle.js" defer></script>
   <script type="module" src="./app.js"></script>
 </head>
 <body>
+  <div id="window-scene" class="window-scene" aria-hidden="true"><canvas id="ambient-art" width="1" height="1"></canvas></div>
   <a class="skip-link" href="#main">跳至主内容</a>
   <div class="app-shell">
     <aside class="rail" id="sidebar" aria-label="启动器侧栏" tabindex="-1">
@@ -49,6 +51,7 @@
           </div>
           <div class="header-meta">
             <button class="quick-trigger" id="open-commands" type="button" aria-label="快速前往" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><span>快速前往</span><kbd>Ctrl K</kbd></button>
+            <button class="icon-button appearance-trigger" id="open-appearance" type="button" aria-label="界面外观" title="界面外观" aria-haspopup="dialog" aria-expanded="false"></button>
             <button class="account-switch" id="account-switch" type="button" aria-label="管理账号" title="管理账号"></button>
           </div>
         </header>

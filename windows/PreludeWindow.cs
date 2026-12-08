@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -11,8 +13,13 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class PreludeWindow : Form
 {
     private const string Brand = "星原序曲 · Promilia Prelude";
-    private static readonly Color DarkPaper = Color.FromArgb(0x16, 0x1c, 0x29);
-    private static readonly Color LightPaper = Color.FromArgb(0xf4, 0xf6, 0xfa);
+    private static readonly Color DarkPaper = Color.FromArgb(0x28, 0x30, 0x3d);
+    private static readonly Color LightPaper = Color.FromArgb(0xf1, 0xf3, 0xf6);
+    private static readonly Color DarkGlaze = Color.FromArgb(0x20, 0x21, 0x2a);
+    private static readonly Color LightGlaze = Color.FromArgb(0xf7, 0xf4, 0xf0);
+    private static readonly Regex AppearanceMessage = new Regex(
+        @"\A""appearance:(light|dark):(none|[0-9a-f]{6})""\z", RegexOptions.CultureInvariant);
+    private const int WmSettingChange = 0x001a, WmThemeChanged = 0x031a;
     private const int WmGetIcon = 0x007f, WmSetIcon = 0x0080, WmNcDestroy = 0x0082, WmDpiChanged = 0x02e0;
     private const int IconSmall = 0, IconBig = 1, IconSmall2 = 2;
     private const int ImageIcon = 1, SmCxIcon = 11, SmCyIcon = 12, SmCxSmIcon = 49, SmCySmIcon = 50;
@@ -22,6 +29,12 @@ internal sealed class PreludeWindow : Form
     private readonly Dictionary<Size, IntPtr> windowIcons = new Dictionary<Size, IntPtr>();
     private int windowDpi = 96;
     private bool lightTheme;
+    private Color sceneColor = Color.Empty;
+    private bool windowsSolid;
+    private bool acceptsAppearance;
+    private bool? sentWindowsSolid;
+    private int? appliedCaption;
+    private int appliedDark;
     private readonly Uri address;
     private readonly string profile;
     private readonly WebView2 browser = new WebView2();
@@ -45,7 +58,7 @@ internal sealed class PreludeWindow : Form
             Size = FitToScreen(1280, 850, scale, work);
         }
         Location = new Point(work.Left + (work.Width - Width) / 2, work.Top + (work.Height - Height) / 2);
-        ApplyAppearance(lightTheme);
+        RefreshSystemAppearance();
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
         Shown += Initialize;
@@ -140,7 +153,8 @@ internal sealed class PreludeWindow : Form
         base.CreateHandle();
         windowDpi = CurrentDpi(Handle);
         SetWindowIcons(Handle);
-        ApplyAppearance(lightTheme);
+        appliedCaption = null;
+        ApplyAppearance();
     }
 
     protected override void WndProc(ref Message message)
@@ -166,7 +180,9 @@ internal sealed class PreludeWindow : Form
         }
 
         base.WndProc(ref message);
-        if (message.Msg == WmNcDestroy)
+        if (message.Msg == WmSettingChange || message.Msg == WmThemeChanged)
+            RefreshSystemAppearance();
+        else if (message.Msg == WmNcDestroy)
         {
             // USER32 and the shell borrow these handles. Release them after the HWND is detached.
             foreach (IntPtr icon in windowIcons.Values) DestroyIcon(icon);
@@ -174,32 +190,86 @@ internal sealed class PreludeWindow : Form
         }
     }
 
-    private void ApplyAppearance(bool light)
+    private static int GlazeChannel(int art, int glaze, int percent)
     {
-        lightTheme = light;
+        return (art * (100 - percent) + glaze * percent + 50) / 100;
+    }
+
+    private Color CaptionSurface()
+    {
+        if (windowsSolid || sceneColor.IsEmpty) return lightTheme ? LightPaper : DarkPaper;
+        // Match the frosted upper rail. Even a black/white source leaves 6.1:1 / 5:1 text contrast.
+        Color glaze = lightTheme ? LightGlaze : DarkGlaze;
+        int percent = lightTheme ? 57 : 65;
+        return Color.FromArgb(GlazeChannel(sceneColor.R, glaze.R, percent),
+                              GlazeChannel(sceneColor.G, glaze.G, percent),
+                              GlazeChannel(sceneColor.B, glaze.B, percent));
+    }
+
+    private void ApplyAppearance()
+    {
         bool highContrast = SystemInformation.HighContrast;
-        BackColor = highContrast ? SystemColors.Window : (light ? LightPaper : DarkPaper);
-        browser.DefaultBackgroundColor = BackColor;
+        Color paper = highContrast ? SystemColors.Window : (lightTheme ? LightPaper : DarkPaper);
+        if (BackColor != paper) BackColor = paper;
+        if (browser.DefaultBackgroundColor != paper) browser.DefaultBackgroundColor = paper;
         if (!IsHandleCreated) return;
-        int darkCaption = light || highContrast ? 0 : 1;
-        int captionColor = highContrast ? -1 : ColorTranslator.ToWin32(BackColor);
+        int darkCaption = lightTheme || highContrast ? 0 : 1;
+        int captionColor = highContrast ? -1 : ColorTranslator.ToWin32(CaptionSurface());
+        if (appliedDark == darkCaption && appliedCaption == captionColor) return;
+        appliedDark = darkCaption;
+        appliedCaption = captionColor;
+        int textColor = highContrast ? -1 : ColorTranslator.ToWin32(lightTheme ? Color.Black : Color.White);
         if (DwmSetWindowAttribute(Handle, 20, ref darkCaption, sizeof(int)) != 0)
             DwmSetWindowAttribute(Handle, 19, ref darkCaption, sizeof(int)); // Earlier Windows 10 dark captions.
+        // Windows 10 leaves unsupported color attributes with the system renderer.
         DwmSetWindowAttribute(Handle, 35, ref captionColor, sizeof(int));
+        DwmSetWindowAttribute(Handle, 36, ref textColor, sizeof(int));
+    }
+
+    private static bool PersonalizationEnabled(string name)
+    {
+        try
+        {
+            object value = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", name, 1);
+            return !Object.Equals(value, 0);
+        }
+        catch (System.Security.SecurityException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
+        return true;
+    }
+
+    private void SendSystemMaterial(CoreWebView2 core)
+    {
+        if (!acceptsAppearance || sentWindowsSolid == windowsSolid || !IsLocalPage(core.Source)) return;
+        core.PostWebMessageAsString(windowsSolid ? "system-material:solid" : "system-material:glass");
+        sentWindowsSolid = windowsSolid;
+    }
+
+    private void RefreshSystemAppearance()
+    {
+        if (browser == null || closing || IsDisposed) return;
+        windowsSolid = SystemInformation.HighContrast || !PersonalizationEnabled("EnableTransparency");
+        ApplyAppearance();
+        if (sentWindowsSolid.HasValue) SendSystemMaterial(browser.CoreWebView2);
+    }
+
+    protected override void OnActivated(EventArgs args)
+    {
+        base.OnActivated(args);
+        RefreshSystemAppearance();
     }
 
     protected override void OnSystemColorsChanged(EventArgs args)
     {
         base.OnSystemColorsChanged(args);
-        if (browser != null) ApplyAppearance(lightTheme);
+        RefreshSystemAppearance();
     }
 
     private static bool StartsLight(string mode)
     {
-        if (mode != "system") return mode == "light";
-        object value = Microsoft.Win32.Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1);
-        return !Object.Equals(value, 0);
+        return mode == "system" ? PersonalizationEnabled("AppsUseLightTheme") : mode == "light";
     }
 
     private static Size FitToScreen(int width, int height, float scale, Rectangle work)
@@ -260,11 +330,21 @@ internal sealed class PreludeWindow : Form
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsWebMessageEnabled = true;
             core.Settings.AreHostObjectsAllowed = false;
+            // This event belongs to the top-level WebView. Ignore messages from superseded documents.
             core.WebMessageReceived += (s, e) => {
-                if (!IsLocalPage(e.Source)) return;
-                string message = e.WebMessageAsJson;
-                if (message == "\"appearance:light\"") ApplyAppearance(true);
-                else if (message == "\"appearance:dark\"") ApplyAppearance(false);
+                Uri current;
+                if (closing || !acceptsAppearance || !IsLocalPage(e.Source) ||
+                    !Uri.TryCreate(core.Source, UriKind.Absolute, out current) || !current.Equals(new Uri(e.Source))) return;
+                string json = e.WebMessageAsJson;
+                if (json.Length > 25) return;
+                Match match = AppearanceMessage.Match(json);
+                if (!match.Success) return;
+                lightTheme = match.Groups[1].Value == "light";
+                string color = match.Groups[2].Value;
+                sceneColor = color == "none" ? Color.Empty : Color.FromArgb(unchecked((int)0xff000000) |
+                    Int32.Parse(color, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+                ApplyAppearance();
+                SendSystemMaterial(core);
             };
 
             // Apply the origin check to document loads; the news feed may still use HTTPS images.
@@ -278,11 +358,19 @@ internal sealed class PreludeWindow : Form
                 if (IsLocalPage(e.Uri))
                 {
                     currentNavigation = e.NavigationId;
+                    acceptsAppearance = false;
+                    sentWindowsSolid = null;
                     return;
                 }
                 e.Cancel = true;
                 if (!loaded) Fail();
                 else if (e.IsUserInitiated && !e.IsRedirected) OpenExternal(e.Uri);
+            };
+            core.ContentLoading += (s, e) => {
+                if (e.NavigationId != currentNavigation) return;
+                acceptsAppearance = !e.IsErrorPage && IsLocalPage(core.Source);
+                sceneColor = Color.Empty;
+                ApplyAppearance();
             };
             core.FrameNavigationStarting += (s, e) => { if (!IsLocalPage(e.Uri)) e.Cancel = true; };
             core.NewWindowRequested += (s, e) => {
@@ -328,7 +416,7 @@ internal sealed class PreludeWindow : Form
             string userData = Directory.CreateDirectory(Path.GetFullPath(args[1])).FullName;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var window = new PreludeWindow(local, userData, StartsLight(args.Length == 3 ? args[2] : "dark")))
+            using (var window = new PreludeWindow(local, userData, StartsLight(args.Length == 3 ? args[2] : "light")))
             {
                 Application.Run(window);
                 return window.exitCode;

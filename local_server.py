@@ -224,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
                 appearance = self.server.app.store.appearance()
                 page = (template.replace("__PRELUDE_KEY__", self.server.key)
                         .replace("__PRELUDE_MODE__", appearance["theme"])
-                        .replace("__PRELUDE_RAIL__", appearance["rail"]))
+                        .replace("__PRELUDE_RAIL__", appearance["rail"])
+                        .replace("__PRELUDE_MATERIAL__", appearance["material"]))
                 self.send_bytes(200, "text/html; charset=utf-8", page.encode())
                 return
             if path.startswith("/api/media/"):

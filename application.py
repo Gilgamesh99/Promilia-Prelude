@@ -15,7 +15,7 @@ import news
 import records
 from desktop_store import DesktopStore, focus_coordinates, path_preferences
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 class Application:

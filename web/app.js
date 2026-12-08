@@ -26,7 +26,7 @@ let appearanceRevision = 0;
 let pendingAppearance = 0;
 let appearanceWrites = Promise.resolve();
 const initialSkin = document.documentElement.dataset;
-let savedAppearance = { theme: initialSkin.mode || 'dark', rail: initialSkin.rail || 'expanded' };
+let savedAppearance = { theme: initialSkin.mode || 'light', rail: initialSkin.rail || 'expanded', material: initialSkin.material || 'glass' };
 let newsCache;
 let newsCachedAt = 0;
 let newsRequest;
@@ -163,6 +163,7 @@ function applyAppearance(value) {
   const root = document.documentElement;
   if (value.theme) root.dataset.mode = value.theme;
   if (value.rail) root.dataset.rail = value.rail;
+  if (value.material) root.dataset.material = value.material;
   const expanded = root.dataset.rail !== 'compact';
   const toggle = byId('toggle-rail');
   const label = expanded ? '收起侧栏' : '展开侧栏';
@@ -172,6 +173,11 @@ function applyAppearance(value) {
   for (const option of document.querySelectorAll('.appearance-option')) {
     const selected = option.dataset.mode === root.dataset.mode;
     option.setAttribute('aria-checked', String(selected));
+    option.tabIndex = selected ? 0 : -1;
+  }
+  for (const option of document.querySelectorAll('.material-option')) {
+    const selected = option.dataset.materialChoice === root.dataset.material;
+    option.setAttribute('aria-pressed', String(selected));
     option.tabIndex = selected ? 0 : -1;
   }
 }
@@ -298,7 +304,7 @@ function commandEntries() {
   return routes.concat([
     {id: 'wallpapers', label: '打开背景库', group: '常用操作', icon: 'shots', keywords: ['壁纸', '封面', 'bei jing ku', 'bi zhi', 'background'],
       run: () => backgrounds.openLibrary(byId('open-commands'))},
-    {id: 'appearance', label: '切换界面外观', group: '常用操作', icon: 'appearance', keywords: ['主题', '深色', '浅色', '跟随系统', 'jie mian wai guan', 'wai guan', 'theme'],
+    {id: 'appearance', label: '切换界面外观', group: '常用操作', icon: 'appearance', keywords: ['主题', '深色', '浅色', '跟随系统', '磨砂', '实色', '窗口材质', 'jie mian wai guan', 'wai guan', 'mo sha', 'theme', 'glass'],
       run: () => settingsFocus('.appearance-option[aria-checked="true"]')},
     {id: 'game-path', label: '定位游戏目录', group: '常用操作', icon: 'locate', keywords: ['安装路径', 'ding wei you xi mu lu', 'lu jing', 'install'],
       run: () => gamePathFocus('gameDir')},
@@ -308,6 +314,7 @@ function commandEntries() {
 }
 
 function buildChrome() {
+  setupAppearanceFlyout(byId('open-appearance'));
   const commandsTrigger = byId('open-commands');
   commandsTrigger.prepend(icon('search', 17));
   if (/Mac|iPhone|iPad/.test(navigator.platform)) commandsTrigger.querySelector('kbd').textContent = '⌘ K';
@@ -1172,39 +1179,123 @@ function installationPanel() {
   return panel;
 }
 
-function appearancePanel() {
-  const panel = settingsSection('appearance', '界面外观');
-  const choices = el('div', 'appearance-options');
-  choices.setAttribute('role', 'radiogroup');
-  choices.setAttribute('aria-label', '界面外观');
-  for (const [mode, name] of [['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']]) {
-    const option = button('', null, 'appearance-option', () => changeAppearance({ theme: mode }));
+function arrowChoices(event) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const options = Array.from(event.currentTarget.children);
+  const index = options.indexOf(event.target);
+  if (index < 0) return;
+  let next;
+  switch (event.key) {
+    case 'ArrowLeft': case 'ArrowUp': next = (index + options.length - 1) % options.length; break;
+    case 'ArrowRight': case 'ArrowDown': next = (index + 1) % options.length; break;
+    case 'Home': next = 0; break;
+    case 'End': next = options.length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  options[next].focus({preventScroll: true});
+  options[next].click();
+}
+
+function appearanceControls() {
+  const controls = el('div', 'appearance-controls');
+  function group(label, className, role) {
+    const field = el('div', 'appearance-field');
+    const options = el('div', className);
+    options.setAttribute('role', role);
+    options.setAttribute('aria-label', label);
+    options.addEventListener('keydown', arrowChoices);
+    field.append(el('span', 'appearance-label', label), options);
+    controls.append(field);
+    return options;
+  }
+  const themes = group('主题', 'appearance-options', 'radiogroup');
+  for (const [mode, name] of [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]) {
+    const option = button('', null, 'appearance-option', () => changeAppearance({theme: mode}));
     option.dataset.mode = mode;
     option.setAttribute('role', 'radio');
     const swatch = el('span', 'appearance-swatch');
     swatch.dataset.mode = mode;
     swatch.setAttribute('aria-hidden', 'true');
     option.append(swatch, el('span', '', name), icon('check', 15));
-    choices.append(option);
+    themes.append(option);
   }
-  choices.addEventListener('keydown', event => {
-    const options = Array.from(choices.children);
-    const index = options.indexOf(document.activeElement);
-    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
-    let next;
-    switch (event.key) {
-      case 'ArrowLeft': case 'ArrowUp': next = (index + options.length - 1) % options.length; break;
-      case 'ArrowRight': case 'ArrowDown': next = (index + 1) % options.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = options.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    options[next].focus();
-    options[next].click();
-  });
-  panel.append(choices);
+  const materials = group('窗口材质', 'material-options', 'group');
+  for (const [material, name] of [['glass', '磨砂'], ['solid', '实色']]) {
+    const option = button('', null, 'material-option', () => changeAppearance({material}));
+    option.dataset.materialChoice = material;
+    const swatch = el('span', 'material-swatch');
+    swatch.setAttribute('aria-hidden', 'true');
+    option.append(swatch, el('span', '', name), icon('check', 15));
+    materials.append(option);
+  }
+  const policy = el('p', 'material-policy', '系统已减少透明效果，当前使用实色。');
+  controls.append(policy);
+  return controls;
+}
+
+function appearancePanel() {
+  const panel = settingsSection('appearance', '界面外观');
+  panel.append(appearanceControls());
   return panel;
+}
+
+function setupAppearanceFlyout(trigger) {
+  trigger.append(icon('appearance', 18));
+  let dismiss = null;
+  trigger.addEventListener('click', () => {
+    if (dismiss) { dismiss(true); return; }
+    const panel = el('section', 'appearance-flyout');
+    panel.id = 'appearance-flyout';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-labelledby', 'appearance-flyout-title');
+    const head = el('header', 'appearance-flyout-head');
+    const title = el('h2', '', '界面外观');
+    title.id = 'appearance-flyout-title';
+    const close = iconButton('关闭外观', 'close', () => leave(true));
+    head.append(title, close);
+    panel.append(head, appearanceControls());
+    const nativePopover = typeof panel.showPopover === 'function';
+    if (nativePopover) panel.setAttribute('popover', 'manual');
+    trigger.after(panel);
+    trigger.setAttribute('aria-controls', panel.id);
+    trigger.setAttribute('aria-expanded', 'true');
+    if (nativePopover) panel.showPopover();
+    applyAppearance({});
+    const abort = new AbortController();
+    function place() {
+      const box = trigger.getBoundingClientRect();
+      if (box.bottom <= 0 || box.top >= innerHeight) { leave(false); return; }
+      const margin = 12;
+      const right = document.documentElement.clientWidth - margin;
+      panel.style.left = Math.max(margin, Math.min(box.right, right) - panel.offsetWidth) + 'px';
+      const below = box.bottom + 8;
+      panel.style.top = (below + panel.offsetHeight <= innerHeight - margin ? below : Math.max(margin, box.top - panel.offsetHeight - 8)) + 'px';
+    }
+    function leave(restore) {
+      abort.abort();
+      dismiss = null;
+      trigger.removeAttribute('aria-controls');
+      trigger.setAttribute('aria-expanded', 'false');
+      panel.remove();
+      if (restore) trigger.focus({preventScroll: true});
+    }
+    dismiss = leave;
+    place();
+    document.addEventListener('pointerdown', event => {
+      if (!panel.contains(event.target) && !trigger.contains(event.target)) leave(false);
+    }, {capture: true, signal: abort.signal});
+    document.addEventListener('focusin', event => {
+      if (!panel.contains(event.target) && !trigger.contains(event.target)) leave(false);
+    }, {signal: abort.signal});
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); leave(true); }
+    }, {signal: abort.signal});
+    window.addEventListener('hashchange', () => leave(false), {signal: abort.signal});
+    window.addEventListener('resize', place, {signal: abort.signal});
+    window.addEventListener('scroll', place, {passive: true, signal: abort.signal});
+    panel.querySelector('[aria-checked="true"]').focus({preventScroll: true});
+  });
 }
 
 function renderSettings(host) {
