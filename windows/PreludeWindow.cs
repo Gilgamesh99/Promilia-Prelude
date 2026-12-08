@@ -150,8 +150,13 @@ internal sealed class PreludeWindow : Form
                 if (!IsLocalPage(e.Request.Uri))
                     e.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "Content-Length: 0");
             };
+            ulong currentNavigation = 0;
             core.NavigationStarting += (s, e) => {
-                if (IsLocalPage(e.Uri)) return;
+                if (IsLocalPage(e.Uri))
+                {
+                    currentNavigation = e.NavigationId;
+                    return;
+                }
                 e.Cancel = true;
                 if (!loaded) Fail();
                 else if (e.IsUserInitiated && !e.IsRedirected) OpenExternal(e.Uri);
@@ -165,8 +170,9 @@ internal sealed class PreludeWindow : Form
             };
             core.LaunchingExternalUriScheme += (s, e) => e.Cancel = true;
             core.NavigationCompleted += (s, e) => {
-                // Refresh can replace the first document before any navigation has completed.
-                if (closing || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                // A reload can finish the replaced document with ConnectionAborted after the new one starts.
+                if (closing || e.NavigationId != currentNavigation ||
+                    e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
                 if (!e.IsSuccess || e.HttpStatusCode >= 400) { Fail(); return; }
                 loaded = true;
             };
