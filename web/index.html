@@ -4,15 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#20211f">
+  <meta name="theme-color" content="#161c29">
   <meta name="prelude-key" content="__PRELUDE_KEY__">
   <title>星原序曲 · Promilia Prelude</title>
-  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="icon" type="image/x-icon" href="/icon.ico">
   <script src="./appearance.js"></script>
   <link rel="stylesheet" href="./type.css">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./profile_views.css">
   <link rel="stylesheet" href="./backgrounds.css">
+  <link rel="stylesheet" href="./framing.css">
+  <link rel="stylesheet" href="./commands.css">
   <script src="/lifecycle.js" defer></script>
   <script type="module" src="./app.js"></script>
 </head>
@@ -46,6 +48,7 @@
             <h1 id="page-title" tabindex="-1">启程大厅</h1>
           </div>
           <div class="header-meta">
+            <button class="quick-trigger" id="open-commands" type="button" aria-label="快速前往" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><span>快速前往</span><kbd>Ctrl K</kbd></button>
             <button class="account-switch" id="account-switch" type="button" aria-label="管理账号" title="管理账号"></button>
           </div>
         </header>

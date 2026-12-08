@@ -15,6 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import website_art
 from application import Application
 from desktop_store import DesktopStore
 from local_server import LocalServer
@@ -73,6 +74,68 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(self.app.store.appearance(), initial)
         self.app.store.restore(archive)
         self.assertEqual(self.app.store.appearance(), chosen)
+
+    def test_frame_backup_is_portable_and_rolls_back_all_sections_on_bad_coordinates(self):
+        row = next(r for r in website_art.artwork({}, self.root) if r["id"] == "web.abby")
+        rows = {row["id"]: row}
+        point = {"x": 17, "y": 92}
+        archive_frames = {row["id"]: {row["sha256"]: point}}
+        self.app.handle("accounts.create", {"name": "旅人甲", "id": "first"})
+        with patch.object(self.app, "background_catalog", return_value=rows):
+            self.app.handle("backgrounds.frame", {"id": row["id"], **point})
+            self.app.handle("accounts.create", {"name": "旅人乙", "id": "second"})
+            self.app.handle("accounts.switch", {"id": "second"})
+            self.assertEqual(self.app.handle("backgrounds.list", {})["items"][0]["focus"], point)
+        archive = self.app.handle("backup.export", {})
+        self.assertEqual(archive["backgroundFrames"], archive_frames)
+        reopened = Application(self.root)
+        with patch.object(reopened, "background_catalog", return_value=rows):
+            self.assertEqual(reopened.handle("backgrounds.list", {})["items"][0]["focus"], point)
+        other = Application(self.root / "independent")
+        with patch.object(other, "background_catalog", return_value=rows):
+            initial = other.handle("backgrounds.list", {})["items"][0]
+            self.assertEqual(initial["focus"], initial["defaultFocus"])
+            other.handle("backup.import", {"backup": archive})
+            self.assertEqual(other.handle("backgrounds.list", {})["items"][0]["focus"], point)
+            other.handle("backgrounds.frame", {"id": row["id"], "x": 51, "y": 48})
+        other.store.update_settings({"screenshotDir": str(self.root)})
+        other.store.set_background(row["id"])
+        other.handle("accounts.create", {"name": "现有档案", "id": "current"})
+        session = other.store.start_session({"name": "当前会话", "id": "current"})
+        other.store.tick_session(session, finished=True)
+        before = other.store.export()
+        malformed = [None, [], {"auto": archive_frames[row["id"]]}, {"../outside": archive_frames[row["id"]]},
+                     {"web.bad": {}}, {"web.bad": {"bad digest": point}}]
+        for bad_point in ({"x": 0}, {"x": 0, "y": True}, {"x": 0, "y": 101}, {"x": 0, "y": 1.0},
+                          {"x": 0, "y": 1, "extra": 1}):
+            # A valid row is imported before the bad one, after replacement of account data has begun.
+            malformed.append(archive_frames | {"web.bad": {"a" * 64: bad_point}})
+        for groups in malformed:
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                other.handle("backup.import", {"backup": archive | {"backgroundFrames": groups}})
+            after = other.store.export()
+            self.assertEqual(after | {"exportedAt": before["exportedAt"]}, before)
+
+    def test_v13_database_and_older_backups_start_without_overrides(self):
+        store = self.app.store
+        self.app.handle("accounts.create", {"name": "旧档案", "id": "older"})
+        store.set_background("web.abby")
+        store.set_appearance({"theme": "light", "rail": "compact"})
+        store.update_settings({"screenshotDir": str(self.root)})
+        legacy = store.export()
+        del legacy["backgroundFrames"]
+        with store.transaction(write=True) as db:
+            db.execute("DROP TABLE background_frames")  # Recreate the v1.3 SQLite schema in this temporary workspace.
+        upgraded = Application(self.root)
+        exported = upgraded.store.export()
+        self.assertEqual(exported, legacy | {"backgroundFrames": {}, "exportedAt": exported["exportedAt"]})
+        row = next(r for r in website_art.artwork({}, self.root) if r["id"] == "web.abby")
+        with patch.object(upgraded, "background_catalog", return_value={row["id"]: row}):
+            upgraded.handle("backgrounds.frame", {"id": row["id"], "x": 100, "y": 0})
+            upgraded.handle("backup.import", {"backup": legacy})
+            item = upgraded.handle("backgrounds.list", {})["items"][0]
+            self.assertEqual(item["focus"], item["defaultFocus"])
+            self.assertEqual(upgraded.store.export()["backgroundFrames"], {})
 
     def test_explicit_cache_keeps_selection_and_accepts_only_catalog_website_images(self):
         rows = {"web.paint": {"kind": "image", "url": "https://example.com/paint.jpg"},

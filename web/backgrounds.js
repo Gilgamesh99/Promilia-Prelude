@@ -4,6 +4,32 @@ const mediaRoot = '/api/media/background/';
 const previewPath = /^\/api\/media\/preview\/[a-z0-9][a-z0-9.-]*(?:\?[^\s#]*)?$/;
 const assetId = /^(?!\.{1,2}$)[a-z0-9.-]+$/;
 const kinds = { image: '静态', video: '动态' };
+const defaultFocus = {x: 50, y: 40};
+const clampPercent = number => Math.min(100, Math.max(0, number));
+
+function focusPoint(point, fallback) {
+  return {
+    x: Number.isFinite(point?.x) ? clampPercent(point.x) : fallback.x,
+    y: Number.isFinite(point?.y) ? clampPercent(point.y) : fallback.y
+  };
+}
+
+function positionFrame(node, point) {
+  node.style.setProperty('--cover-focus-x', point.x + '%');
+  node.style.setProperty('--cover-focus-y', point.y + '%');
+}
+
+// Keep the whole source in its native proportions. CSS crops this still exactly like the resident media.
+function copyFrame(source, canvas, maxEdge) {
+  const width = source?.naturalWidth || source?.videoWidth || source?.width;
+  const height = source?.naturalHeight || source?.videoHeight || source?.height;
+  if (!width || !height) return false;
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  try { canvas.getContext('2d').drawImage(source, 0, 0, w, h); return true; }
+  catch { return false; }
+}
 const isWebsiteArt = item => item.id.startsWith('web.') || item.source.includes('官网');
 
 function fileSize(bytes) {
@@ -20,7 +46,8 @@ function catalogue(data) {
   for (const row of data.items) {
     if (!row || typeof row.id !== 'string' || !assetId.test(row.id) || row.id === 'auto' || items.has(row.id)) continue;
     if ((row.kind !== 'image' && row.kind !== 'video') || row.url !== mediaRoot + row.id) continue;
-    items.set(row.id, {id: row.id, title: String(row.title || '游戏壁纸'), source: String(row.source || '游戏资源'),
+    const defaults = focusPoint(row.defaultFocus, defaultFocus);
+    items.set(row.id, {id: row.id, focus: focusPoint(row.focus, defaults), defaultFocus: defaults, title: String(row.title || '游戏壁纸'), source: String(row.source || '游戏资源'),
       kind: row.kind, url: row.url, automatic: row.automatic !== false, revision: typeof row.revision === 'string' ? row.revision : '',
       poster: typeof row.poster === 'string' ? row.poster : '',
       previewUrl: typeof row.previewUrl === 'string' && previewPath.test(row.previewUrl) ? row.previewUrl : '',
@@ -32,6 +59,110 @@ function catalogue(data) {
   }
   return {items, selection: typeof data.selection === 'string' && assetId.test(data.selection) ? data.selection : 'auto',
     activeId: data.activeId, folder: typeof data.folder === 'string' ? data.folder : ''};
+}
+
+// Measure the real cover, including its rail/viewport breakpoints. On other routes the same .hero
+// rules run inside a clipped ruler occupying the width the home cover would have at that moment.
+function coverGuide(sample, stage, el) {
+  const guide = el('div', 'framing-guide');
+  guide.setAttribute('aria-hidden', 'true');
+  const title = el('span', 'framing-safe-title');
+  const name = document.createTextNode('蓝色星原');
+  const subtitle = el('span', 'framing-safe-subtitle');
+  title.append(name, subtitle);
+  guide.append(title);
+  sample.append(guide);
+  let ruler = null, scheduled = 0, closed = false;
+
+  function measureHero() {
+    const live = document.querySelector('#home-stage > .hero');
+    if (live) {
+      ruler?.remove();
+      ruler = null;
+      return live;
+    }
+    if (!ruler) {
+      ruler = el('div', 'framing-ruler');
+      ruler.setAttribute('aria-hidden', 'true');
+      ruler.inert = true;
+      const hero = el('div', 'hero framing-hero');
+      const tools = el('div', 'hero-tools');
+      tools.append(el('span', 'wallpaper-action'));
+      const content = el('div', 'hero-content'), heading = el('div', 'hero-heading');
+      const title = el('div', 'game-title', '蓝色星原');
+      title.append(el('span', 'game-subtitle', '：旅谣'));
+      heading.append(el('div', 'game-wordmark', 'Azur Promilia'), title, el('div', 'game-status', '游戏就绪'));
+      const actions = el('div', 'hero-actions'), split = el('div', 'launch-split');
+      split.append(el('span', 'hero-play', '启动游戏'), el('span', 'launch-options'));
+      actions.append(split);
+      content.append(heading, actions);
+      hero.append(tools, content);
+      ruler.append(hero);
+      stage.parentElement.append(ruler);
+    }
+    return ruler.firstElementChild;
+  }
+
+  function measure() {
+    scheduled = 0;
+    if (closed || !sample.getClientRects().length || document.body.classList.contains('viewing-wallpaper')) return;
+    const hero = measureHero();
+    const box = (ruler ? hero : stage).getBoundingClientRect();
+    const width = sample.getBoundingClientRect().width;
+    if (!box.width || !box.height || !width) return;
+    sample.style.aspectRatio = box.width + ' / ' + box.height;
+    sample.style.background = getComputedStyle(stage).background;
+    guide.style.width = box.width + 'px';
+    guide.style.height = box.height + 'px';
+    guide.style.transform = 'scale(' + width / box.width + ')';
+    const mask = getComputedStyle(hero, '::before');
+    guide.style.background = mask.display === 'none' ? 'none' : mask.background;
+    const actualTitle = hero.querySelector('.game-title');
+    title.hidden = !actualTitle;
+    if (actualTitle) {
+      const rect = actualTitle.getBoundingClientRect(), style = getComputedStyle(actualTitle);
+      title.style.left = rect.left - box.left + 'px';
+      title.style.top = rect.top - box.top + 'px';
+      title.style.width = rect.width + 'px';
+      title.style.font = style.font;
+      title.style.letterSpacing = style.letterSpacing;
+      title.style.color = style.color;
+      title.style.textShadow = style.textShadow;
+      name.textContent = actualTitle.firstChild?.textContent || '';
+      const sub = actualTitle.querySelector('.game-subtitle');
+      subtitle.textContent = sub?.textContent || '';
+      if (sub) {
+        const subStyle = getComputedStyle(sub);
+        subtitle.style.font = subStyle.font;
+        subtitle.style.letterSpacing = subStyle.letterSpacing;
+      }
+    }
+  }
+
+  function schedule() {
+    if (!closed && !scheduled) scheduled = requestAnimationFrame(measure);
+  }
+  const resize = window.ResizeObserver ? new ResizeObserver(schedule) : null;
+  resize?.observe(stage.parentElement);
+  resize?.observe(sample);
+  const changes = new MutationObserver(schedule);
+  changes.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme', 'data-rail']});
+  changes.observe(document.body, {attributes: true, attributeFilter: ['data-page']});
+  const host = document.getElementById('home-stage');
+  if (host) changes.observe(host, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden']});
+  window.addEventListener('resize', schedule);
+  document.fonts?.ready.then(schedule);
+  document.fonts?.addEventListener('loadingdone', schedule);
+  schedule();
+  return {schedule, close() {
+    closed = true;
+    resize?.disconnect();
+    changes.disconnect();
+    window.removeEventListener('resize', schedule);
+    document.fonts?.removeEventListener('loadingdone', schedule);
+    cancelAnimationFrame(scheduled);
+    ruler?.remove();
+  }};
 }
 
 // Older embedded browsers may expose <dialog> without a native modal implementation.
@@ -70,6 +201,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
   let hasCatalogue = false;
   let operation = '', request = null, requestError = null, savingId = '';
   let current = null, pending = null, generation = 0;
+  let handoff = null;
   let intent = 'auto', autoplayBlocked = false, mediaNote = '';
   const failed = new Set();
   const previewRequests = new Map();
@@ -82,7 +214,43 @@ export function createBackgrounds({api, el, button, iconButton}) {
       node.pause();
       node.removeAttribute('src');
       node.load();
-    } else node.removeAttribute('src');
+    } else if (node.tagName === 'CANVAS') { node.width = 0; node.height = 0; }
+    else node.removeAttribute('src');
+  }
+
+  function stopHandoff() {
+    if (!handoff) return;
+    clearTimeout(handoff.timer);
+    handoff.layer.remove();
+    discard(handoff.still);
+    handoff = null;
+  }
+
+  function freezeCurrent() {
+    if (!current || current.node.tagName === 'CANVAS') return;
+    const still = el('canvas', 'wallpaper-media is-current');
+    if (!copyFrame(current.node, still, 1600)) {
+      display(null, null);
+      return;
+    }
+    positionFrame(still, current.focus);
+    const previous = current.node;
+    current.node = still;
+    stage.replaceChildren(still);
+    discard(previous);
+  }
+
+  function frameOwner(item) {
+    const active = data.items.get(data.activeId);
+    return active?.kind === 'video' && active.poster === item.url ? active : data.items.get(item.id) || item;
+  }
+
+  function setResidentFocus() {
+    const owner = frameOwner(current.item);
+    current.ownerId = owner.id;
+    current.ownerRevision = owner.revision;
+    current.focus = owner.focus;
+    positionFrame(current.node, owner.focus);
   }
 
   function cancelLoad() {
@@ -139,24 +307,34 @@ export function createBackgrounds({api, el, button, iconButton}) {
       palette.setProperty('--scene-accent', 'hsl(' + hue + ', 44%, 77%)');
       palette.setProperty('--scene-tint', 'hsl(' + hue + ', 23%, 16%)');
     }
+    stopHandoff();
     current = item ? {item, node} : null;
+    if (current) setResidentFocus();
     stage.dataset.activeId = item ? item.id : '';
     stage.dataset.kind = item ? item.kind : 'gradient';
     if (node) node.classList.add('is-current');
-    // Decode the replacement offstage. The permanent frame owns exactly one resident image or video.
     if (node) stage.replaceChildren(node);
     else stage.replaceChildren();
-    if (previous && previous.node !== node) discard(previous.node);
+    if (node && previous?.node.tagName === 'CANVAS' && !motion.matches && !document.hidden) {
+      // Only a bounded raster overlaps the newly decoded artwork. The media element stays in its permanent stage.
+      const layer = el('div', 'wallpaper wallpaper-handoff');
+      layer.setAttribute('aria-hidden', 'true');
+      previous.node.style.background = getComputedStyle(stage).background;
+      layer.append(previous.node);
+      stage.after(layer);
+      handoff = {layer, still: previous.node, timer: window.setTimeout(stopHandoff, 260)};
+      layer.addEventListener('animationend', () => { if (handoff?.layer === layer) stopHandoff(); }, {once: true});
+    } else if (previous && previous.node !== node) discard(previous.node);
     sync();
   }
 
   function showing(item) {
-    return current && item && current.item.id === item.id && current.item.kind === item.kind &&
+    return current && current.node.tagName !== 'CANVAS' && item && current.item.id === item.id && current.item.kind === item.kind &&
       current.item.url === item.url && current.item.revision === item.revision;
   }
 
   function playing() {
-    return current?.item.kind === 'video' && current.item.id === data.activeId && !current.node.paused;
+    return current?.node.tagName === 'VIDEO' && current.item.id === data.activeId && !current.node.paused;
   }
 
   function setText(node, text) {
@@ -192,7 +370,8 @@ export function createBackgrounds({api, el, button, iconButton}) {
       artName.parentElement.title = current ? '背景库 · ' + current.item.title : '背景库';
     }
     for (const note of document.querySelectorAll('[data-background-note]')) {
-      showMessage(note, requestError?.message || mediaNote, Boolean(requestError || failed.has(data.activeId)));
+      const error = requestError?.operation === 'frame' ? null : requestError;
+      showMessage(note, error?.message || mediaNote, Boolean(error || failed.has(data.activeId)));
     }
     if (preview) {
       setText(preview.querySelector('.preview-title'), current?.item.title || '纯色渐变');
@@ -207,8 +386,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
 
   function reconcile() {
     cancelLoad();
+    if (motion.matches || document.hidden) stopHandoff();
     if (document.hidden) {
-      if (current?.item.kind === 'video') current.node.pause();
+      if (current?.node.tagName === 'VIDEO') current.node.pause();
       if (motion.matches && intent === 'play') intent = 'auto';
       sync();
       return;
@@ -216,7 +396,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const token = generation;
     const target = data.items.get(data.activeId);
     const allowPlay = intent === 'play' || (intent === 'auto' && !motion.matches && !autoplayBlocked);
-    if (!allowPlay && current?.item.kind === 'video') current.node.pause();
+    if (!allowPlay && current?.node.tagName === 'VIDEO') current.node.pause();
     const video = target?.kind === 'video';
     const holdFrame = video && showing(target) && !failed.has(target.id);
     const available = item => !isWebsiteArt(item) || item.cached === true || Boolean(item.previewUrl);
@@ -269,6 +449,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       if (!item) { display(null, null); return; }
       if (showing(item)) {
         current.item = item;
+        setResidentFocus();
         if (item.kind === 'video') {
           if (!allowPlay) current.node.pause();
           else if (current.node.paused) play(item, current.node);
@@ -277,6 +458,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
         return;
       }
       mediaNote = target && failed.has(target.id) ? '所选壁纸加载失败，正在载入备用背景…' : '';
+      freezeCurrent();
       const isVideo = item.kind === 'video';
       const node = el(isVideo ? 'video' : 'img', 'wallpaper-media');
       if (isVideo) {
@@ -348,20 +530,30 @@ export function createBackgrounds({api, el, button, iconButton}) {
       }
       return request;
     }
-    operation = action === 'backgrounds.select' ? 'save' : action === 'backgrounds.folder' ? 'folder' : payload.refresh ? 'refresh' : 'load';
-    savingId = operation === 'save' ? payload.id : '';
+    operation = {'backgrounds.select': 'save', 'backgrounds.folder': 'folder', 'backgrounds.frame': 'frame'}[action] || (payload.refresh ? 'refresh' : 'load');
+    savingId = payload.id || '';
+    const origin = library;
     requestError = null;
     request = api(action, payload).then(value => {
       const next = catalogue(value);
       const changed = next.activeId !== data.activeId || next.selection !== data.selection;
+      const before = data.items.get(data.activeId), after = next.items.get(next.activeId);
       data = next;
       hasCatalogue = true;
+      if (operation === 'frame' && !changed && before && after && before.revision === after.revision && before.poster === after.poster && before.kind === after.kind) {
+        // Saving a crop must not restart a download, retry failed originals or rewind a playing video.
+        if (current?.ownerId === after.id && current.ownerRevision === after.revision) setResidentFocus();
+        return true;
+      }
       failed.clear();
       if (changed) { intent = 'auto'; autoplayBlocked = false; }
       reconcile();
+      return true;
     }).catch(error => {
-      const reason = operation === 'save' ? '背景选择未保存' : operation === 'folder' ? '素材目录未更新' : '背景库读取失败';
+      if (operation === 'frame' && library !== origin) return false;
+      const reason = {save: '背景选择未保存', frame: '封面取景未保存', folder: '素材目录未更新'}[operation] || '背景库读取失败';
       requestError = {operation, id: savingId, message: reason + '：' + (error?.message || '请重试。')};
+      return false;
     }).finally(() => { operation = savingId = ''; request = null; sync(); });
     sync();
     return request;
@@ -414,6 +606,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       dialog.remove();
       document.body.classList.remove('viewing-wallpaper');
       if (parent) parent.hidden = false;
+      sync();
       const fallback = parent?.querySelector('.background-library-head button') || document.getElementById('open-backgrounds-home');
       restoreFocus(control, fallback);
     }, {once: true});
@@ -449,6 +642,180 @@ export function createBackgrounds({api, el, button, iconButton}) {
     return bar;
   }
 
+  function framingPanel() {
+    const panel = el('section', 'framing-panel');
+    const head = el('div', 'framing-heading');
+    const label = el('h3', '', '封面取景');
+    label.id = 'framing-title';
+    panel.setAttribute('aria-labelledby', label.id);
+    const tools = el('div', 'background-sample-tools');
+    tools.append(playbackButton(), previewButton());
+    head.append(label, tools);
+    const sample = el('div', 'background-sample framing-sample');
+    const canvas = el('canvas');
+    const thumb = el('img', 'framing-thumbnail');
+    canvas.hidden = thumb.hidden = true;
+    canvas.setAttribute('aria-hidden', 'true');
+    thumb.alt = ''; thumb.decoding = 'async';
+    const empty = el('span', 'framing-empty');
+    sample.append(thumb, canvas);
+    const guide = coverGuide(sample, stage, el);
+    const marker = el('span', 'framing-marker');
+    marker.setAttribute('aria-hidden', 'true');
+    marker.hidden = true;
+    sample.append(empty, marker);
+    const caption = el('div', 'framing-caption');
+    const active = el('strong');
+    const edit = button('调整取景', 'locate', 'text-button framing-edit', begin);
+    caption.append(active, edit);
+    const controls = el('div', 'framing-controls');
+    controls.id = 'framing-controls';
+    controls.hidden = true;
+    edit.setAttribute('aria-controls', controls.id);
+    const sliders = {};
+    for (const [axis, name] of [['x', '横向焦点'], ['y', '纵向焦点']]) {
+      const line = el('div', 'framing-axis');
+      const label = el('label', '', name), input = el('input'), value = el('span', 'framing-value');
+      input.type = 'range'; input.min = '0'; input.max = '100'; input.step = '1';
+      input.id = 'framing-' + axis;
+      label.htmlFor = input.id;
+      value.setAttribute('aria-hidden', 'true');
+      input.oninput = () => {
+        if (!draft || operation) return;
+        draft[axis] = Number(input.value); draft.reset = false;
+        paint();
+      };
+      line.append(label, input, value);
+      sliders[axis] = {input, value};
+      controls.append(line);
+    }
+    const reset = button('还原默认', null, 'text-button', () => {
+      if (!draft || operation) return;
+      Object.assign(draft, framedItem.defaultFocus, {reset: true});
+      paint();
+    });
+    const cancel = button('取消', null, 'btn btn-outline', () => { if (!operation) finish(); });
+    const apply = button('应用取景', null, 'btn btn-primary', async () => {
+      if (!draft || operation) return;
+      const saving = draft;
+      const payload = saving.reset ? {id: saving.id, reset: true} : {id: saving.id, x: saving.x, y: saving.y};
+      if (await update('backgrounds.frame', payload) && draft === saving && panel.isConnected) finish();
+    });
+    const commands = el('div', 'framing-commands');
+    commands.append(reset, cancel, apply);
+    controls.append(commands);
+    panel.append(head, sample, caption, controls);
+
+    let framedItem = null, draft = null, selection = '', pointer = null;
+    let sourceNode = null, pausedAt = -1, callback = 0, previewUrl = '';
+
+    function paint() {
+      const point = draft || framedItem?.focus || defaultFocus;
+      positionFrame(sample, point);
+      controls.hidden = marker.hidden = !draft;
+      sample.classList.toggle('is-editing', Boolean(draft));
+      edit.hidden = Boolean(draft) || !framedItem;
+      edit.disabled = Boolean(operation);
+      const busy = Boolean(operation);
+      for (const axis of ['x', 'y']) {
+        const {input, value} = sliders[axis];
+        input.value = String(point[axis]);
+        input.setAttribute('aria-valuetext', point[axis] + '%');
+        input.disabled = busy;
+        setText(value, point[axis] + '%');
+      }
+      apply.disabled = busy || !draft || (!draft.reset && draft.x === framedItem.focus.x && draft.y === framedItem.focus.y);
+      reset.disabled = cancel.disabled = busy;
+    }
+    function begin() {
+      if (!framedItem || operation) return;
+      draft = {id: framedItem.id, ...framedItem.focus, reset: false};
+      paint();
+      sliders.x.input.focus({preventScroll: true});
+    }
+    function finish() {
+      draft = null;
+      if (requestError?.operation === 'frame') requestError = null;
+      sync();
+      edit.focus({preventScroll: true});
+    }
+    function pointAt(event) {
+      const box = sample.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      draft.x = clampPercent(Math.round((event.clientX - box.left) / box.width * 100));
+      draft.y = clampPercent(Math.round((event.clientY - box.top) / box.height * 100));
+      draft.reset = false;
+      paint();
+    }
+    sample.onpointerdown = event => {
+      if (!draft || operation || !event.isPrimary || event.button !== 0) return;
+      pointer = event.pointerId;
+      sample.setPointerCapture(pointer);
+      pointAt(event);
+    };
+    sample.onpointermove = event => { if (draft && !operation && pointer === event.pointerId) pointAt(event); };
+    sample.onpointerup = sample.onpointercancel = sample.onlostpointercapture = () => { pointer = null; };
+
+    function stopCopy() {
+      if (callback) sourceNode?.cancelVideoFrameCallback?.(callback);
+      callback = 0;
+    }
+    function copyPlayingFrame(now) {
+      callback = 0;
+      if (!sourceNode || sourceNode !== current?.node || sourceNode.paused || document.hidden || preview) return;
+      // Follow the single playing decoder at thumbnail resolution, only while the library is visible.
+      if (now - lastCopy >= 100) { canvas.hidden = !copyFrame(sourceNode, canvas, 840); lastCopy = now; }
+      callback = sourceNode.requestVideoFrameCallback(copyPlayingFrame);
+    }
+    let lastCopy = 0;
+    thumb.onerror = () => { thumb.hidden = true; showEmpty(); };
+    thumb.onload = () => { thumb.hidden = false; showEmpty(); };
+    function showEmpty() {
+      const hasArt = !canvas.hidden || (!thumb.hidden && thumb.complete && thumb.naturalWidth > 0);
+      showMessage(empty, hasArt ? '' : pending ? '正在载入画面…' : framedItem ? '暂无预览' : '纯色渐变');
+      sample.classList.toggle('has-art', hasArt);
+    }
+    function draw() {
+      const target = data.items.get(data.activeId);
+      // A failed or pending choice must never let a draft, thumbnail or still from another ID slip in.
+      if (framedItem?.id !== target?.id || selection !== data.selection || framedItem?.revision !== target?.revision) {
+        draft = null; pointer = null;
+      }
+      framedItem = target;
+      selection = data.selection;
+      sample.dataset.frameId = target?.id || '';
+      setText(active, target?.title || '纯色渐变');
+      active.title = active.textContent;
+      const frame = target && current?.ownerId === target.id && current.ownerRevision === target.revision ? current.node : null;
+      const paused = frame?.tagName === 'VIDEO' && frame.paused ? frame.currentTime : -1;
+      if (sourceNode !== frame || pausedAt !== paused) {
+        stopCopy();
+        sourceNode = frame; pausedAt = paused;
+        canvas.hidden = !frame || !copyFrame(frame, canvas, 840);
+      }
+      if (frame?.tagName === 'VIDEO' && !frame.paused && !preview && !document.hidden && frame.requestVideoFrameCallback) {
+        if (!callback) callback = frame.requestVideoFrameCallback(copyPlayingFrame);
+      } else stopCopy();
+      // The available local thumbnail covers network latency without requesting another original.
+      const url = canvas.hidden && target?.previewUrl || '';
+      if (previewUrl !== url) {
+        previewUrl = url;
+        thumb.hidden = true;
+        if (url) thumb.src = url; else thumb.removeAttribute('src');
+      }
+      showEmpty();
+      paint();
+      guide.schedule();
+    }
+    function leave() { draft = null; pointer = null; paint(); }
+    return {panel, draw, leave, schedule: guide.schedule, close() {
+      stopCopy(); guide.close();
+      draft = null; sourceNode = null;
+      thumb.onload = thumb.onerror = null;
+      canvas.width = canvas.height = 0;
+    }};
+  }
+
   function openLibrary(opener) {
     if (library) return;
     const dialog = el('dialog', 'background-library');
@@ -461,17 +828,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     head.append(title, close);
     const layout = el('div', 'background-layout');
     const aside = el('div', 'background-summary');
-    const sample = el('div', 'background-sample');
-    const canvas = el('canvas');
-    canvas.width = 640; canvas.height = 360;
-    canvas.hidden = true;
-    canvas.setAttribute('aria-hidden', 'true');
-    const caption = el('div', 'background-caption');
-    const active = el('strong');
-    caption.append(el('small', '', '当前显示'), active);
-    const sampleTools = el('div', 'background-sample-tools');
-    sampleTools.append(playbackButton(), previewButton());
-    sample.append(canvas, caption, sampleTools);
+    const framing = framingPanel();
     const mediaFeedback = el('p', 'background-media-note');
     mediaFeedback.id = 'background-media-status';
     mediaFeedback.setAttribute('role', 'status');
@@ -482,7 +839,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const link = button('关联素材目录', 'folder', 'btn btn-outline', () => runCommand(link, 'backgrounds.folder'));
     const clear = button('取消关联', null, 'text-button', () => runCommand(clear, 'backgrounds.folder', {clear: true}));
     directory.append(link, path, clear);
-    aside.append(sample, saved, mediaFeedback, automatic.control, directory);
+    aside.append(framing.panel, saved, mediaFeedback, automatic.control, directory);
 
     const body = el('div', 'background-browser');
     const filters = el('div', 'background-filters');
@@ -532,7 +889,6 @@ export function createBackgrounds({api, el, button, iconButton}) {
     const pageSize = 30;
     let kind = '', limit = pageSize, cursor = '';
     let catalogueItems = null, filtered = [], rows = new Map();
-    let previousMedia = null, previousFrame = -1;
     let batch = null, cacheMessage = '', cacheError = false;
     const openingId = data.selection === 'auto' ? data.activeId : data.selection;
     const thumbnails = window.IntersectionObserver ? new IntersectionObserver(entries => {
@@ -555,7 +911,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
 
     function makeRow(id) {
       const control = button(null, null, 'background-item', () => {
-        if (!operation && (id !== data.selection || failed.size || requestError)) update('backgrounds.select', {id});
+        if (operation || (id === data.selection && !failed.size && !requestError)) return;
+        if (id !== data.selection) framing.leave();
+        update('backgrounds.select', {id});
       });
       control.dataset.backgroundId = id;
       const thumb = el('span', 'background-thumb');
@@ -607,6 +965,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
         const download = item.cached === false && isWebsiteArt(item) ? '按需下载' : '';
         setText(facts, [kinds[type], fileSize(item.bytes), download].filter(Boolean).join(' · '));
         updateThumbnail(row, item.previewUrl);
+        positionFrame(row.thumb, item.focus);
       }
       const id = control.dataset.backgroundId;
       const picked = id === data.selection;
@@ -746,24 +1105,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       const selected = data.items.get(data.selection);
       const savedTitle = data.selection === 'auto' ? '自动版本图' : selected?.title || '上次选择的素材（暂缺）';
       setText(saved, hasCatalogue ? '已保存 · ' + savedTitle : '');
-      setText(active, current?.item.title || (pending || (!hasCatalogue && operation) ? '正在载入背景…' : '纯色渐变'));
-      // Only copy the resident frame, including the exact frame when playback is paused.
-      const frame = current?.node;
-      const pausedAt = frame?.tagName === 'VIDEO' && frame.paused ? frame.currentTime : -1;
-      if (previousMedia !== frame || (pausedAt >= 0 && pausedAt !== previousFrame)) {
-        previousMedia = frame;
-        canvas.hidden = true;
-        const width = frame?.naturalWidth || frame?.videoWidth;
-        const height = frame?.naturalHeight || frame?.videoHeight;
-        if (width && height) {
-          const scale = Math.max(canvas.width / width, canvas.height / height);
-          try {
-            canvas.getContext('2d').drawImage(frame, (canvas.width - width * scale) / 2, (canvas.height - height * scale) / 2, width * scale, height * scale);
-            canvas.hidden = false;
-          } catch { canvas.hidden = true; }
-        }
-      }
-      previousFrame = pausedAt;
+      framing.draw();
       showMessage(mediaFeedback, mediaStatus(), failed.has(data.activeId));
       if (!data.folder && document.activeElement === clear) link.focus({preventScroll: true});
       setText(path, data.folder);
@@ -773,7 +1115,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       drawCache();
       updateRow(automatic, null);
       for (const [id, row] of rows) updateRow(row, data.items.get(id));
-      const progress = {save: '正在保存选择…', folder: '正在更新素材目录…', refresh: '正在刷新背景库…', load: '正在读取背景库…'};
+      const progress = {save: '正在保存选择…', frame: '正在保存取景…', folder: '正在更新素材目录…', refresh: '正在刷新背景库…', load: '正在读取背景库…'};
       showMessage(feedback, progress[operation] || requestError?.message || '', Boolean(requestError));
     }
 
@@ -831,12 +1173,15 @@ export function createBackgrounds({api, el, button, iconButton}) {
       if (batch) batch.stopped = true;
       redraw = library = null;
       thumbnails?.disconnect();
+      framing.close();
+      if (requestError?.operation === 'frame') requestError = null;
       dialog.remove();
       restoreFocus(opener);
     }, {once: true});
     document.body.append(dialog);
     sync();
     showDialog(dialog);
+    framing.schedule();
     close.focus();
   }
 
@@ -844,6 +1189,8 @@ export function createBackgrounds({api, el, button, iconButton}) {
   if (motion.addEventListener) motion.addEventListener('change', motionChanged);
   else motion.addListener(motionChanged);
   document.addEventListener('visibilitychange', reconcile);
-  window.addEventListener('online', () => { if (requestError || failed.size) update('backgrounds.list', {refresh:true}); });
+  window.addEventListener('online', () => {
+    if ((requestError && requestError.operation !== 'frame') || failed.size) update('backgrounds.list', {refresh:true});
+  });
   return {openLibrary, toolsBar, sync, load: () => update(), refresh: () => update('backgrounds.list', {refresh: true})};
 }

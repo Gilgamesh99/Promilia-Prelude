@@ -1,0 +1,72 @@
+/* The cover, its last decoded frame and the uncropped gallery snapshot use the same alignment. */
+.scene-frame .wallpaper-media, .background-sample.framing-sample > :is(canvas, img), .background-thumb img {
+  object-position: var(--cover-focus-x, 50%) var(--cover-focus-y, 40%);
+}
+body.viewing-wallpaper #scene-frame .wallpaper-media { object-fit: contain; object-position: center; }
+#scene-frame > .wallpaper-handoff { background: transparent; }
+.wallpaper-handoff > canvas { animation: framing-dissolve 180ms ease-out forwards; }
+@keyframes framing-dissolve { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .wallpaper-handoff { display: none; } }
+
+.framing-ruler {
+  position: absolute; top: 0; inset-inline: calc(0px - var(--cover-bleed, 0px)); height: 0;
+  overflow: hidden; visibility: hidden; pointer-events: none;
+}
+.background-layout { grid-template-columns: minmax(242px, 1fr) minmax(0, 2.15fr); }
+.framing-panel { display: grid; gap: 9px; min-width: 0; }
+.framing-heading, .framing-caption { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.framing-heading h3 { margin: 0; color: var(--ink); font: 630 16px/1.4 var(--font-display); }
+.framing-panel .background-sample-tools { position: static; align-items: center; }
+.framing-panel .background-sample-tools .wallpaper-action {
+  flex: none; width: 30px; min-width: 30px; height: 30px; color: var(--ink); border-color: var(--line); background: var(--panel);
+}
+.framing-panel .background-sample-tools .wallpaper-action:hover:not(:disabled) { border-color: var(--line-strong); color: var(--accent); background: var(--soft); }
+.framing-panel .background-sample-tools .wallpaper-action:focus-visible { outline: 2px solid var(--focus); box-shadow: none; }
+.framing-sample.background-sample {
+  position: relative; grid-row: auto; align-self: start; width: 100%; min-width: 0; min-height: 0;
+  aspect-ratio: 2.4; isolation: isolate; background: var(--scene-tint, #3e463e); user-select: none;
+}
+.framing-sample > :is(canvas, img) { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.framing-sample .framing-guide { position: absolute; inset: 0 auto auto 0; transform-origin: top left; pointer-events: none; }
+.framing-safe-title { position: absolute; margin: 0; font-family: var(--font-display); }
+.framing-safe-subtitle { white-space: nowrap; }
+.framing-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--media-ink, #fff); font-size: 12px; }
+.framing-sample:not(.has-art) > .framing-guide { visibility: hidden; }
+.framing-sample.is-editing { touch-action: none; cursor: crosshair; }
+.framing-marker {
+  position: absolute; left: clamp(7px, var(--cover-focus-x), calc(100% - 7px)); top: clamp(7px, var(--cover-focus-y), calc(100% - 7px));
+  width: 13px; height: 13px; transform: translate(-50%, -50%); border: 1.5px solid #fff; border-radius: 50%;
+  box-shadow: 0 0 0 1px #182020ac, inset 0 0 0 1px #182020ac; pointer-events: none;
+}
+.framing-marker::after { content: ''; position: absolute; inset: 50% auto auto 50%; width: 3px; height: 3px; border-radius: 50%; background: white; transform: translate(-50%, -50%); box-shadow: 0 0 2px #182020; }
+.framing-caption > strong { min-width: 0; font-size: 13px; font-weight: 620; line-height: 1.4; overflow-wrap: anywhere; }
+.framing-edit { display: inline-flex; flex: none; align-items: center; gap: 4px; }
+.framing-edit .ui-icon { width: 15px; height: 15px; }
+.framing-controls { display: grid; gap: 8px; padding-block: 4px 2px; }
+.framing-axis { display: grid; grid-template-columns: max-content minmax(40px, 1fr) 4ch; align-items: center; gap: 8px; }
+.framing-axis label, .framing-value { color: var(--muted); font-size: 12px; }
+.framing-value { text-align: end; font-variant-numeric: tabular-nums; }
+.framing-axis input { display: block; width: 100%; height: 22px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.framing-commands { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.framing-commands .text-button { margin-inline-end: auto; padding-inline: 0; }
+.framing-commands .btn { min-height: 31px; padding: 5px 9px; font-size: 12px; }
+@media (min-width: 571px) and (max-width: 740px) {
+  .background-layout { grid-template-columns: minmax(203px, .85fr) minmax(0, 1.45fr); }
+}
+@media (max-width: 570px) {
+  .background-summary { grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr); }
+  .framing-panel { display: contents; }
+  .framing-sample.background-sample { grid-column: 1; grid-row: 1 / 4; }
+  .framing-heading, .framing-caption { grid-column: 2; flex-wrap: wrap; justify-content: start; align-self: start; gap: 3px 8px; }
+  .framing-heading { grid-row: 1; }
+  .framing-caption { grid-row: 2; align-self: center; }
+  .framing-caption > strong { width: 100%; }
+  .framing-controls { grid-column: 1 / -1; grid-row: 4; }
+  .background-summary > .background-saved { grid-column: 2; grid-row: 3; margin: 0; align-self: end; }
+  .background-summary > .background-item { grid-column: 1 / -1; grid-row: auto; align-self: center; }
+}
+@media (forced-colors: active) {
+  .framing-marker { border-color: Highlight; box-shadow: 0 0 0 1px Canvas; }
+  .framing-marker::after { background: Highlight; }
+  .framing-sample { border: 1px solid CanvasText; }
+}

@@ -40,6 +40,26 @@ def background_preference(value):
     return value
 
 
+def focus_coordinates(point):
+    if (not isinstance(point, dict) or set(point) != {"x", "y"}
+            or any(type(value) is not int or not 0 <= value <= 100 for value in point.values())):
+        raise ValueError("构图坐标须为 0 至 100 的整数。")
+    return point["x"], point["y"]
+
+
+def frame_rows(groups):
+    if not isinstance(groups, dict):
+        raise ValueError("背景构图格式无效。")
+    for identifier, assets in groups.items():
+        if background_preference(identifier) == "auto" or not isinstance(assets, dict) or not assets:
+            raise ValueError("备份中的背景构图来源无效。")
+        for digest, point in assets.items():
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("备份中的背景素材摘要无效。")
+            x, y = focus_coordinates(point)
+            yield identifier, digest, x, y
+
+
 def appearance_preferences(values):
     if not isinstance(values, dict) or any(key not in APPEARANCE or value not in APPEARANCE[key]
                                            for key, value in values.items()):
@@ -57,6 +77,11 @@ class DesktopStore:
             db.execute("""CREATE TABLE IF NOT EXISTS play_sessions (
                 id INTEGER PRIMARY KEY, started INTEGER NOT NULL, last_seen INTEGER NOT NULL,
                 ended INTEGER, account_id TEXT, account_name TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS background_frames (
+                background_id TEXT NOT NULL, sha256 TEXT NOT NULL,
+                x INTEGER NOT NULL CHECK(typeof(x) = 'integer' AND x BETWEEN 0 AND 100),
+                y INTEGER NOT NULL CHECK(typeof(y) = 'integer' AND y BETWEEN 0 AND 100),
+                PRIMARY KEY (background_id, sha256))""")
             records.initialize(db)
             # An interrupted launch is measured up to its last confirmed heartbeat.
             db.execute("UPDATE play_sessions SET ended = last_seen WHERE ended IS NULL")
@@ -122,6 +147,27 @@ class DesktopStore:
         with self.transaction(write=True) as db:
             self.write_settings(db, {"background": background_preference(identifier)})
 
+    @staticmethod
+    def saved_frames(db):
+        groups = {}
+        for identifier, digest, x, y in db.execute(
+                "SELECT background_id, sha256, x, y FROM background_frames ORDER BY background_id, sha256"):
+            groups.setdefault(identifier, {})[digest] = {"x": x, "y": y}
+        return groups
+
+    def background_state(self, frame=None):
+        """Read the gallery preferences in the same transaction as any framing change."""
+        with self.transaction(write=frame is not None) as db:
+            if frame is not None:
+                identifier, digest, point = frame
+                if point is None:
+                    db.execute("DELETE FROM background_frames WHERE background_id = ? AND sha256 = ?",
+                               (identifier, digest))
+                else:
+                    db.execute("INSERT OR REPLACE INTO background_frames (background_id, sha256, x, y) VALUES (?, ?, ?, ?)",
+                               (identifier, digest, *point))
+            return self.saved_background(db), self.saved_frames(db), self.preferences(db)["artworkDir"]
+
     def set_artwork_folder(self, folder):
         values = path_preferences({"artworkDir": folder})
         with self.transaction(write=True) as db:
@@ -167,7 +213,8 @@ class DesktopStore:
                     entry["end"] = iso_time(start + entry["duration"])
             return {"format": BACKUP_FORMAT, "version": 1, "exportedAt": iso_time(time.time()),
                     "settings": self.preferences(db), "background": self.saved_background(db),
-                    "appearance": self.saved_appearance(db), "sessions": sessions, "records": records.export_archive(db)}
+                    "backgroundFrames": self.saved_frames(db), "appearance": self.saved_appearance(db),
+                    "sessions": sessions, "records": records.export_archive(db)}
 
     def restore(self, archive):
         if (not isinstance(archive, dict) or archive.get("format") != BACKUP_FORMAT
@@ -201,6 +248,9 @@ class DesktopStore:
         with self.transaction(write=True) as db:
             records.restore_archive(db, archive["records"])
             self.write_settings(db, prefs | {"background": background} | appearance)
+            db.execute("DELETE FROM background_frames")
+            db.executemany("INSERT INTO background_frames (background_id, sha256, x, y) VALUES (?, ?, ?, ?)",
+                           frame_rows(archive.get("backgroundFrames", {})))
             db.execute("DELETE FROM play_sessions")
             db.executemany("""INSERT INTO play_sessions(started, last_seen, ended, account_id, account_name)
                 VALUES (?, ?, ?, ?, ?)""", restored_sessions)

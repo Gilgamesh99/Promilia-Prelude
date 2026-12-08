@@ -57,6 +57,21 @@ def _local_revision(path, info):
     return hashlib.sha256(stamp).hexdigest()[:24]
 
 
+def _frame_id(identifier):
+    # The launcher exposes its previous current wallpaper under a cached ID after an update.
+    return "launcher.current" if identifier.startswith("launcher.cached-") else identifier
+
+
+def _read_local_digest(path, identity):
+    with game_art._opened(path, identity[2]) as (stream, info):
+        if game._identity(info) != identity:
+            raise ValueError("Artwork changed before framing")
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
+
+
 def _website_target(directory, row):
     url = row.get("url", "")
     if not row["id"].startswith("web.") or not official_url(url):
@@ -133,6 +148,7 @@ class BackgroundLibrary:
         self.key = None
         self.scanned = 0.0
         self.rows = {}
+        self.frame_digests = {}
         self.download_locks = {}
         self.verified = {}
         self.failed_at = {}
@@ -161,6 +177,8 @@ class BackgroundLibrary:
                         rows.setdefault(entry["id"], entry)
                 except (OSError, ValueError):
                     logging.warning("Could not read artwork from %s", provider.__name__, exc_info=True)
+            # Copies may retain size and modification time. A rescan verifies edited artwork again.
+            self.frame_digests = {}
             self.key, self.scanned, self.rows = key, time.monotonic(), rows
             return rows
 
@@ -202,7 +220,34 @@ class BackgroundLibrary:
             revision = row.get("revision") or row.get("sha256") or _local_revision(path, info)
         return path, info, revision
 
-    def describe(self, rows, selection):
+    def _frame_digest(self, row, source, *, verify=False):
+        if "path" not in row:
+            return row.get("sha256")  # Catalog metadata is available even before downloading.
+        if not source:
+            return None
+        path, info, _ = source
+        key = path, game._identity(info)
+        with _VERIFY_LOCKS[hash(path) % len(_VERIFY_LOCKS)]:
+            digests = self.frame_digests
+            if verify or key not in digests:
+                try:
+                    digests[key] = _read_local_digest(*key)
+                except (OSError, ValueError):
+                    digests.pop(key, None)
+                    return None
+            return digests[key]
+
+    def frame_key(self, rows, identifier):
+        row = rows.get(identifier) if isinstance(identifier, str) and identifier != "auto" else None
+        if not row:
+            raise ValueError("这张背景暂不可用，请刷新背景库。")
+        digest = self._frame_digest(row, self._available_source(row) if "path" in row else None, verify=True)
+        if not digest:
+            raise ValueError("背景素材已变更或无法读取，请刷新背景库。")
+        return _frame_id(identifier), digest
+
+    def describe(self, rows, selection, frames=None):
+        frames = frames or {}
         items = []
         previews = {}
         base = "/api/media/background/"
@@ -210,6 +255,11 @@ class BackgroundLibrary:
             item = {key: row[key] for key in ("id", "title", "source", "kind")}
             item["url"] = base + row["id"]
             source = self._available_source(row)
+            default = {"x": 50, "y": 40}
+            overrides = frames.get(_frame_id(row["id"]))
+            focus = overrides.get(self._frame_digest(row, source), default) if overrides else default
+            item["defaultFocus"] = default
+            item["focus"] = focus.copy()
             item["revision"] = row.get("revision") or (source[2] if source else row.get("sha256", ""))
             size = source[1].st_size if source else row.get("size")
             if type(size) is int and size > 0:

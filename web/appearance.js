@@ -9,7 +9,7 @@
     if (root.dataset.theme === theme) return;
     root.dataset.theme = theme;
     root.style.colorScheme = theme;
-    document.querySelector('meta[name="theme-color"]').content = light ? '#f6f3ed' : '#20211f';
+    document.querySelector('meta[name="theme-color"]').content = light ? '#f4f6fa' : '#161c29';
     window.chrome?.webview?.postMessage('appearance:' + theme);
   };
   paint();

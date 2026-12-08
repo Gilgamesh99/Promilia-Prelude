@@ -13,9 +13,9 @@ import game
 import native
 import news
 import records
-from desktop_store import DesktopStore, path_preferences
+from desktop_store import DesktopStore, focus_coordinates, path_preferences
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 class Application:
@@ -132,6 +132,35 @@ class Application:
         installation = self.installation(settings, refresh)
         return self.backgrounds.catalog(installation | {"artworkDir": settings["artworkDir"]}, refresh)
 
+    def background_listing(self, action, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("操作参数无效。")
+        refresh = action == "backgrounds.list" and payload.get("refresh") is True
+        folder = None
+        if action == "backgrounds.folder":
+            if payload.get("clear") is True:
+                folder = ""
+            else:
+                folder = native.pick_folder(self.store.settings()["artworkDir"], "关联已解包的游戏美术目录") or None
+        with self.lock:
+            if folder is not None:
+                self.store.set_artwork_folder(folder)
+                refresh = True
+            rows = self.background_catalog(refresh)
+            identifier = payload.get("id")
+            frame = None
+            if action == "backgrounds.select":
+                if not isinstance(identifier, str) or (identifier != "auto" and identifier not in rows):
+                    raise ValueError("这张背景暂不可用，请刷新背景库。")
+                self.store.set_background(identifier)
+            elif action == "backgrounds.frame":
+                values = {key: value for key, value in payload.items() if key != "id"}
+                reset = set(values) == {"reset"} and values["reset"] is True
+                point = None if reset else focus_coordinates(values)
+                frame = (*self.backgrounds.frame_key(rows, identifier), point)
+            selection, frames, folder = self.store.background_state(frame)
+        return self.backgrounds.describe(rows, selection, frames) | {"folder": folder}
+
     def background_file(self, identifier, preview=False):
         rows = self.background_catalog()
         if preview:
@@ -151,24 +180,8 @@ class Application:
                 raise ValueError("请选择背景库中的官网静态原画。")
             self.backgrounds.media(rows, identifier)
             return {"id": identifier}
-        if action in ("backgrounds.list", "backgrounds.select", "backgrounds.folder"):
-            refresh = action == "backgrounds.list" and payload.get("refresh") is True
-            if action == "backgrounds.folder":
-                if payload.get("clear") is True:
-                    self.store.set_artwork_folder("")
-                    refresh = True
-                else:
-                    folder = native.pick_folder(self.store.settings()["artworkDir"], "关联已解包的游戏美术目录")
-                    if folder:
-                        self.store.set_artwork_folder(folder)
-                        refresh = True
-            rows = self.background_catalog(refresh)
-            if action == "backgrounds.select":
-                identifier = payload.get("id")
-                if not isinstance(identifier, str) or (identifier != "auto" and identifier not in rows):
-                    raise ValueError("这张背景暂不可用，请刷新背景库。")
-                self.store.set_background(identifier)
-            return self.backgrounds.describe(rows, self.store.background()) | {"folder": self.store.settings()["artworkDir"]}
+        if action in ("backgrounds.list", "backgrounds.select", "backgrounds.folder", "backgrounds.frame"):
+            return self.background_listing(action, payload)
         if action == "installation.check":
             return self.check_installation()
         if action == "appearance.set":

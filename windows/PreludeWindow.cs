@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -10,8 +11,16 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class PreludeWindow : Form
 {
     private const string Brand = "星原序曲 · Promilia Prelude";
-    private static readonly Color DarkPaper = Color.FromArgb(32, 33, 31);
-    private static readonly Color LightPaper = Color.FromArgb(246, 243, 237);
+    private static readonly Color DarkPaper = Color.FromArgb(0x16, 0x1c, 0x29);
+    private static readonly Color LightPaper = Color.FromArgb(0xf4, 0xf6, 0xfa);
+    private const int WmGetIcon = 0x007f, WmSetIcon = 0x0080, WmNcDestroy = 0x0082, WmDpiChanged = 0x02e0;
+    private const int IconSmall = 0, IconBig = 1, IconSmall2 = 2;
+    private const int ImageIcon = 1, SmCxIcon = 11, SmCyIcon = 12, SmCxSmIcon = 49, SmCySmIcon = 50;
+    // The Framework compiler's /win32icon group and the stock IDI_APPLICATION both use 32512.
+    private static readonly IntPtr ApplicationIconId = new IntPtr(32512);
+    private static readonly IntPtr HostModule = GetModuleHandle(null);
+    private readonly Dictionary<Size, IntPtr> windowIcons = new Dictionary<Size, IntPtr>();
+    private int windowDpi = 96;
     private bool lightTheme;
     private readonly Uri address;
     private readonly string profile;
@@ -26,7 +35,6 @@ internal sealed class PreludeWindow : Form
         this.profile = profile;
         this.lightTheme = lightTheme;
         Text = Brand;
-        Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.Manual;
         Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = work.Location;
@@ -46,10 +54,124 @@ internal sealed class PreludeWindow : Form
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
-    protected override void OnHandleCreated(EventArgs args)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "GetModuleHandleW")]
+    private static extern IntPtr GetModuleHandle(string moduleName);
+
+    [DllImport("user32.dll", ExactSpelling = true, EntryPoint = "LoadImageW")]
+    private static extern IntPtr LoadImage(IntPtr module, IntPtr name, int type, int width, int height, int flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CopyImage(IntPtr image, int type, int width, int height, int flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr icon);
+
+    [DllImport("user32.dll", ExactSpelling = true, EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int index, int dpi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr monitor, int type, out int dpiX, out int dpiY);
+
+    private static int CurrentDpi(IntPtr hwnd)
     {
-        base.OnHandleCreated(args);
+        try
+        {
+            int dpi = GetDpiForWindow(hwnd);
+            if (dpi > 0) return dpi;
+        }
+        catch (EntryPointNotFoundException) // Windows 10 before version 1607.
+        {
+            int dpiX, dpiY;
+            if (GetDpiForMonitor(MonitorFromWindow(hwnd, 2), 0, out dpiX, out dpiY) == 0) return dpiX;
+        }
+        using (var display = Graphics.FromHwnd(hwnd)) return (int)Math.Round(display.DpiX);
+    }
+
+    private static Size IconSizeForDpi(bool small, int dpi)
+    {
+        int width, height;
+        try
+        {
+            width = GetSystemMetricsForDpi(small ? SmCxSmIcon : SmCxIcon, dpi);
+            height = GetSystemMetricsForDpi(small ? SmCySmIcon : SmCyIcon, dpi);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            width = height = (dpi * (small ? 16 : 32) + 48) / 96;
+        }
+        // 256 is the largest ICO frame. Bound the sizes cached for arbitrary WM_GETICON requests.
+        return new Size(Math.Max(1, Math.Min(width, 256)), Math.Max(1, Math.Min(height, 256)));
+    }
+
+    private IntPtr WindowIcon(bool small, int dpi)
+    {
+        Size size = IconSizeForDpi(small, dpi);
+        IntPtr icon;
+        if (windowIcons.TryGetValue(size, out icon)) return icon;
+        // No LR_SHARED: each distinct handle belongs to this window until WM_NCDESTROY.
+        icon = LoadImage(HostModule, ApplicationIconId, ImageIcon, size.Width, size.Height, 0);
+        if (icon == IntPtr.Zero)
+        {
+            const int LrCopyFromResource = 0x4000;
+            icon = CopyImage(SystemIcons.Application.Handle, ImageIcon, size.Width, size.Height, LrCopyFromResource);
+        }
+        if (icon != IntPtr.Zero) windowIcons.Add(size, icon);
+        return icon;
+    }
+
+    private void SetWindowIcons(IntPtr hwnd)
+    {
+        SendMessage(hwnd, WmSetIcon, new IntPtr(IconSmall), WindowIcon(true, windowDpi));
+        SendMessage(hwnd, WmSetIcon, new IntPtr(IconBig), WindowIcon(false, windowDpi));
+    }
+
+    protected override void CreateHandle()
+    {
+        // Form.CreateHandle installs its default icons after raising HandleCreated.
+        base.CreateHandle();
+        windowDpi = CurrentDpi(Handle);
+        SetWindowIcons(Handle);
         ApplyAppearance(lightTheme);
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == WmGetIcon)
+        {
+            long kind = message.WParam.ToInt64();
+            if (kind == IconSmall || kind == IconBig || kind == IconSmall2)
+            {
+                long requested = message.LParam.ToInt64();
+                int dpi = requested > 0 && requested <= UInt16.MaxValue ? (int)requested : windowDpi;
+                message.Result = WindowIcon(kind != IconBig, dpi);
+                if (message.Result != IntPtr.Zero) return;
+            }
+        }
+        else if (message.Msg == WmDpiChanged)
+        {
+            int dpi = (int)(message.WParam.ToInt64() & 0xffff);
+            if (dpi > 0) windowDpi = dpi;
+            base.WndProc(ref message);
+            SetWindowIcons(message.HWnd);
+            return;
+        }
+
+        base.WndProc(ref message);
+        if (message.Msg == WmNcDestroy)
+        {
+            // USER32 and the shell borrow these handles. Release them after the HWND is detached.
+            foreach (IntPtr icon in windowIcons.Values) DestroyIcon(icon);
+            windowIcons.Clear();
+        }
     }
 
     private void ApplyAppearance(bool light)
@@ -61,7 +183,8 @@ internal sealed class PreludeWindow : Form
         if (!IsHandleCreated) return;
         int darkCaption = light || highContrast ? 0 : 1;
         int captionColor = highContrast ? -1 : ColorTranslator.ToWin32(BackColor);
-        DwmSetWindowAttribute(Handle, 20, ref darkCaption, sizeof(int));
+        if (DwmSetWindowAttribute(Handle, 20, ref darkCaption, sizeof(int)) != 0)
+            DwmSetWindowAttribute(Handle, 19, ref darkCaption, sizeof(int)); // Earlier Windows 10 dark captions.
         DwmSetWindowAttribute(Handle, 35, ref captionColor, sizeof(int));
     }
 

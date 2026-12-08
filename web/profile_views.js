@@ -64,6 +64,11 @@ function newId() {
 function accountName(account) { return [account.name, account.region, account.uid && 'UID ' + account.uid].filter(Boolean).join(' · '); }
 function accountCounts(account) { return Object.values(account.counts || {}).reduce((total, n) => total + n, 0); }
 function tag(text, tone = '') { return el('span', 'pr-tag ' + tone, text); }
+function noteText(value, cls, label = '备注') {
+  if (!value) return null;
+  if (value.length <= 80 && !value.includes('\n')) return el('p', cls, value);
+  return group('details', cls + ' pr-long-note', el('summary', '', '查看' + label), el('p', '', value));
+}
 function emptyState(title, hint, glyph, actions = []) {
   return group('div', 'pr-empty', group('div', 'pr-compass', icon(glyph, 29)), el('h3', '', title),
     el('p', 'pr-muted', hint), group('div', 'pr-actions', ...actions));
@@ -86,7 +91,7 @@ function replaceWithFocus(container, children, fallback) {
     neighbour && 'edit:' + neighbour.dataset.recordId];
   container.replaceChildren(...children);
   if (!restore) return;
-  const controls = [...container.querySelectorAll('[data-pr-focus]:not(:disabled):not([hidden])')];
+  const controls = [...container.querySelectorAll('[data-pr-focus]:not(:disabled)')].filter(node => !node.closest('[hidden]'));
   const target = keys.filter(Boolean).map(key => controls.find(node => node.dataset.prFocus === key)).find(Boolean)
     || (row && container.querySelector('[data-pr-focus^="edit:"], .pr-empty button'))
     || (paging && container.querySelector('.pr-pagination button:not(:disabled)')) || fallback();
@@ -294,7 +299,7 @@ export async function renderRecords(host, page, api, context = {}) {
   const attached = host.isConnected;
   const live = () => host.contains(shell) && (!attached || shell.isConnected);
   let accounts = [], owner = null, generation = 0;
-  let query = '', pool = '', currentPage = 1;
+  let query = '', pool = '', currentPage = 1, currentView = 'records';
   const notify = (message, type) => context.notify?.(message, type);
   const confirmAction = message => {
     if (context.confirm) return context.confirm(message);
@@ -331,6 +336,10 @@ export async function renderRecords(host, page, api, context = {}) {
     if (content.inert) return;
     const trigger = document.activeElement;
     const restore = content.contains(trigger);
+    const switching = el('p', 'pr-muted pr-switching', '正在切换档案…');
+    switching.setAttribute('role', 'status');
+    shell.prepend(switching);
+    content.hidden = true;
     content.inert = true;
     content.setAttribute('aria-busy', 'true');
     try {
@@ -339,6 +348,8 @@ export async function renderRecords(host, page, api, context = {}) {
       query = ''; pool = ''; currentPage = 1;
       await refresh(true);
     } finally {
+      switching.remove();
+      content.hidden = false;
       content.inert = false;
       content.removeAttribute('aria-busy');
       if (restore && live() && document.activeElement === document.body) {
@@ -488,10 +499,11 @@ export async function renderRecords(host, page, api, context = {}) {
         const result = page === 'accounts' ? await api('accounts.import', {document: doc}) :
           await api('records.import', {accountId: current.id, kind: page, document: doc, bindUid});
         if (!live()) return;
-        query = ''; pool = ''; currentPage = 1;
+        query = ''; pool = ''; currentPage = 1; currentView = 'records';
         await refresh(page === 'accounts' || bindUid);
         if (!live()) return;
         overlay.close();
+        if (page !== 'accounts') content.querySelector('[data-pr-focus="view-records"], .pr-empty button')?.focus();
         const unit = page === 'accounts' ? ' 个档案' : ' 条记录';
         const extra = page === 'accounts' ? '，新增关联记录 ' + result.recordsInserted + ' 条' : '';
         notify('新增 ' + result.inserted + unit + '，已有 ' + result.skipped + unit + extra);
@@ -501,9 +513,9 @@ export async function renderRecords(host, page, api, context = {}) {
     file.focus();
   }
 
-  function toolsBar() {
-    return group('div', 'pr-actions', action('导入', 'pr-transfer', 'upload', makeImporter), action('导出', 'pr-transfer', 'download', exportFile),
-      action(config.add, 'pr-primary', null, makeEditor));
+  function toolsBar(showAdd = true) {
+    return group('div', 'pr-actions', showAdd ? action(config.add, 'pr-primary', null, makeEditor) : null,
+      action('导入', 'pr-transfer', 'upload', makeImporter), action('导出', 'pr-transfer', 'download', exportFile));
   }
   function accountPicker() {
     const picker = select(accounts.map(a => [a.id, accountName(a)]), owner.id);
@@ -523,9 +535,9 @@ export async function renderRecords(host, page, api, context = {}) {
     for (const [key, label] of [['observations', '观测'], ['events', '活动'], ['dust', '战绩']]) {
       counts.append(group('div', '', el('dt', '', label), el('dd', '', numbers.format(account.counts[key]))));
     }
-    const info = group('div', 'pr-account-info', group('div', 'pr-account-title', el('h3', '', account.name), selected ? tag('当前档案', 'pr-positive') : null),
+    const info = group('div', 'pr-account-info', group('div', 'pr-account-title', el('h2', '', account.name), selected ? el('span', 'pr-current-label', '当前档案') : null),
       el('p', 'pr-account-id', [account.region, account.uid && 'UID ' + account.uid].filter(Boolean).join(' · ') || '本地档案'),
-      account.note ? el('p', 'pr-note', account.note) : null);
+      noteText(account.note, 'pr-note'));
     const row = group('article', 'pr-account-row' + (selected ? ' pr-current' : ''), info, counts, actions);
     row.dataset.recordId = account.id;
     return row;
@@ -535,10 +547,11 @@ export async function renderRecords(host, page, api, context = {}) {
       return emptyState(config.empty, config.hint, 'accounts', [action(config.add, 'pr-primary', null, makeEditor), action('导入档案', '', 'upload', makeImporter, '导入')]);
     }
     const regions = new Set(accounts.map(a => a.region).filter(Boolean)).size;
-    const metrics = group('dl', 'pr-metrics', metric('档案总数', accounts.length, '个', true), metric('已记录区服', regions, '个'),
-      metric('关联记录', accounts.reduce((n, a) => n + accountCounts(a), 0), '条'));
-    const list = group('div', 'pr-account-list', ...accounts.map(accountRow));
-    return group('div', 'pr-ledger', group('header', 'pr-toolbar', el('h2', '', config.list), toolsBar()), metrics, list);
+    const count = accounts.reduce((n, a) => n + accountCounts(a), 0);
+    const summary = group('p', 'pr-account-summary', el('strong', '', numbers.format(accounts.length) + ' 个档案'),
+      el('span', '', '已记录 ' + numbers.format(regions) + ' 个区服'), el('span', '', '共 ' + numbers.format(count) + ' 条记录'));
+    const ordered = owner ? [owner, ...accounts.filter(account => account.id !== owner.id)] : accounts;
+    return group('div', 'pr-ledger', group('header', 'pr-toolbar', summary, toolsBar()), group('div', 'pr-account-list', ...ordered.map(accountRow)));
   }
   function metricsPanel(stats) {
     if (page === 'events') return group('dl', 'pr-metrics', metric('登记活动', stats.total, '个', true),
@@ -593,19 +606,19 @@ export async function renderRecords(host, page, api, context = {}) {
       event.preventDefault();
       apply(search.value.trim(), poolSelect?.value || '', 1);
     };
-    return {form, search, clear, reset};
+    return {form, search, poolSelect, clear, reset};
   }
   function cells(row) {
-    const main = (title, sub) => group('div', 'pr-cell-main', el('b', '', title), sub ? el('small', 'pr-muted', sub) : null);
+    const main = (title, sub, label) => group('div', 'pr-cell-main', el('b', '', title), noteText(sub, 'pr-muted', label));
     if (page === 'observations') return [main(row.item, row.source ? '星原档案室 · 奖励序号 ' + row.source.reward_index : row.note),
-      row.pool, tag(row.rarity ? row.rarity + ' 星' : '待核', row.rarity === 5 ? 'pr-gilt' : ''), row.count ?? '待核', displayTime(row.time)];
-    if (page === 'events') return [main(row.title, row.note), tag(row.status, row.status === '已完成' ? 'pr-positive' : ''), row.start || '—', row.end || '—'];
-    let stars = row.stars == null ? '—' : row.stars + ' 星';
+      row.pool, displayTime(row.time), tag(row.rarity ? row.rarity + ' 星' : '待核', row.rarity === 5 ? 'pr-gilt' : ''), row.count ?? '待核'];
+    if (page === 'events') return [main(row.title, row.note), tag(row.status, row.status === '已完成' ? 'pr-positive' : ''), row.start || '未填写', row.end || '未填写'];
+    let stars = row.stars == null ? '未填写' : row.stars + ' 星';
     if (row.source === 'yoyo-data') stars = '总星 ' + (row.total_stars ?? '待核') + ' · 已观测 ' + (row.observed_stars ?? '待核');
-    return [main(row.stage, row.note), row.period, stars, main(row.score ?? '—', row.result), row.date || '日期待核'];
+    return [main(row.stage, row.note), row.period, stars, main(row.score ?? '未填写', row.result, '战果'), row.date || '日期待核'];
   }
   function table(data) {
-    const headers = {observations: ['获得物品', '观测池', '稀有度', '次数', '观测时间（北京）'],
+    const headers = {observations: ['获得物品', '观测池', '观测时间（北京）', '稀有度', '已确认次数'],
       events: ['活动', '进度', '开始日期', '结束日期'], dust: ['关卡', '期数', '星数', '成绩与战果', '挑战／观测日期']}[page];
     const tbody = el('tbody');
     for (const row of data.records) {
@@ -620,22 +633,101 @@ export async function renderRecords(host, page, api, context = {}) {
         action('删除', 'pr-link pr-danger', null, () => remove(row), 'delete:' + row.id))));
       tbody.append(tr);
     }
-    return recordTable(config.list, [...headers, '操作'], tbody);
+    const result = recordTable(config.list, [...headers, '操作'], tbody);
+    const dateColumn = page === 'dust' ? 4 : 2;
+    result.tHead.rows[0].cells[dateColumn].setAttribute('aria-sort', 'descending');
+    return result;
+  }
+  function recordViews(history, total, stats) {
+    const list = el('div', 'pr-view-tabs');
+    list.setAttribute('role', 'tablist');
+    list.setAttribute('aria-label', config.list + '视图');
+    const scope = el('span', 'pr-total');
+    const analysis = el('section', 'pr-stats');
+    analysis.tabIndex = 0;
+    const prefix = 'pr-' + page;
+    const views = [['records', '记录明细', history], ['analysis', '统计分析', analysis]];
+    const tabs = views.map(([key, label, panel]) => {
+      const tab = button(label, 'pr-view-tab');
+      tab.id = prefix + '-' + key;
+      tab.dataset.prFocus = 'view-' + key;
+      tab.setAttribute('role', 'tab');
+      panel.id = tab.id + '-panel';
+      tab.setAttribute('aria-controls', panel.id);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      tab.onclick = () => activate(key);
+      list.append(tab);
+      return tab;
+    });
+    list.onkeydown = event => {
+      const index = tabs.indexOf(event.target);
+      if (index < 0) return;
+      const next = {ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
+        Home: 0, End: tabs.length - 1}[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      activate(views[next][0]);
+      tabs[next].focus();
+    };
+    function showAnalysis() {
+      if (analysis.childElementCount) return;
+      analysis.append(metricsPanel(stats));
+      if (page === 'observations') analysis.append(observationAnalysis(stats), poolHistory(stats.analysis));
+    }
+    function activate(key) {
+      currentView = key;
+      views.forEach(([name, , panel], i) => {
+        const selected = name === key;
+        panel.hidden = !selected;
+        tabs[i].tabIndex = selected ? 0 : -1;
+        tabs[i].setAttribute('aria-selected', String(selected));
+      });
+      total.hidden = key !== 'records';
+      scope.hidden = key !== 'analysis';
+      if (key === 'analysis') showAnalysis();
+    }
+    function updateStats(next) {
+      scope.textContent = '全档案 · ' + numbers.format(next.total) + ' 条记录';
+      // A pending filter can finish while someone is reading an open calculation note.
+      if (analysis.childElementCount && (stats === next || JSON.stringify(stats) === JSON.stringify(next))) return;
+      stats = next;
+      analysis.replaceChildren();
+      if (currentView === 'analysis') showAnalysis();
+    }
+    activate(currentView);
+    return {bar: group('div', 'pr-view-bar', list, total, scope), analysis, updateStats};
+  }
+  function pagination(response, go) {
+    const prev = action('上一页', 'pr-small', null, () => go(response.page - 1));
+    const next = action('下一页', 'pr-small', null, () => go(response.page + 1));
+    prev.disabled = response.page === 1;
+    next.disabled = response.page === response.pages;
+    const input = el('input', 'pr-input');
+    input.type = 'number'; input.min = '1'; input.max = String(response.pages); input.required = true;
+    input.value = String(response.page); input.setAttribute('aria-label', '页码'); input.dataset.prFocus = 'page-number';
+    const jump = button('跳转', 'pr-small');
+    jump.type = 'submit'; jump.dataset.prFocus = 'page-jump';
+    const form = group('form', 'pr-pagination', prev, group('label', 'pr-page-number', el('span', '', '第'), input,
+      el('span', '', '/ ' + numbers.format(response.pages) + ' 页')), jump, next);
+    form.setAttribute('aria-label', '记录分页');
+    form.onsubmit = event => { event.preventDefault(); go(input.valueAsNumber); };
+    return form;
   }
   function recordsPage(data) {
-    const toolbar = group('header', 'pr-toolbar', group('div', 'pr-toolbar-title', el('h2', '', config.list), accountPicker()), toolsBar());
-    const area = group('div', 'pr-ledger', toolbar, metricsPanel(data.stats));
-    if (page === 'observations' && data.stats.total) area.append(observationAnalysis(data.stats), poolHistory(data.stats.analysis));
+    const toolbar = group('header', 'pr-toolbar', accountPicker(), toolsBar(Boolean(data.stats.total)));
+    const area = group('div', 'pr-ledger', toolbar);
     const panel = el('section', 'pr-history');
-    const total = el('span', 'pr-total', data.stats.total + ' 条');
-    total.setAttribute('role', 'status');
-    panel.append(group('div', 'pr-history-head', group('div', 'pr-section-title', el('h3', '', '记录明细'), total)));
-    area.append(panel);
     if (!data.stats.total) {
-      query = ''; pool = '';
+      query = ''; pool = ''; currentView = 'records';
       panel.append(emptyState(config.empty, config.hint, page, [action(config.add, 'pr-primary', null, makeEditor, 'empty:add')]));
+      area.append(panel);
       return area;
     }
+    const total = el('span', 'pr-total');
+    total.setAttribute('role', 'status');
+    const views = recordViews(panel, total, data.stats);
+    area.append(views.bar, panel, views.analysis);
     const version = generation;
     const accountId = owner.id;
     const result = el('div', 'pr-results');
@@ -647,15 +739,13 @@ export async function renderRecords(host, page, api, context = {}) {
 
     function update(response) {
       const filtered = Boolean(query || pool);
-      total.textContent = filtered ? '匹配 ' + response.total + ' 条 / 共 ' + response.stats.total + ' 条' : response.total + ' 条';
+      total.textContent = filtered ? '匹配 ' + numbers.format(response.total) + ' 条 / 共 ' + numbers.format(response.stats.total) + ' 条' : '共 ' + numbers.format(response.total) + ' 条记录';
+      views.updateStats(response.stats);
       filters.clear.hidden = !filtered || !response.total;
       const children = [response.records.length ? table(response) : emptyState('没有匹配的记录', '可更换关键词或查看全部记录。', 'search',
         [action('清除筛选', '', null, filters.reset)])];
       if (response.pages > 1) {
-        const prev = action('上一页', 'pr-small', null, () => apply(query, pool, response.page - 1));
-        const next = action('下一页', 'pr-small', null, () => apply(query, pool, response.page + 1));
-        prev.disabled = response.page <= 1; next.disabled = response.page >= response.pages;
-        children.push(group('div', 'pr-pagination', el('span', 'pr-muted', '第 ' + response.page + ' / ' + response.pages + ' 页 · 共 ' + response.total + ' 条'), prev, next));
+        children.unshift(pagination(response, pageNumber => apply(query, pool, pageNumber)));
       }
       replaceWithFocus(result, children, () => filters.search);
     }
@@ -669,11 +759,18 @@ export async function renderRecords(host, page, api, context = {}) {
       try {
         const response = await api('records.list', {kind: page, accountId, query: term, pool: selectedPool, page: nextPage});
         if (!current()) return;
+        const turnPage = currentPage !== response.page && result.getBoundingClientRect().top < 0;
         query = term; pool = selectedPool; currentPage = response.page;
         if (!response.stats.total) await load();
-        else update(response);
+        else {
+          update(response);
+          if (turnPage && currentView === 'records' && result.contains(document.activeElement)) result.scrollIntoView({block: 'start'});
+        }
       } catch (error) {
-        if (current()) notify(readable(error), 'error');
+        if (current()) {
+          if (filters.poolSelect) filters.poolSelect.value = pool;
+          notify(readable(error), 'error');
+        }
       } finally {
         if (request === latest) { pending = ''; result.removeAttribute('aria-busy'); }
       }

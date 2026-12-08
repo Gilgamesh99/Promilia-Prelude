@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import os
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
@@ -44,6 +45,7 @@ class BackgroundTest(unittest.TestCase):
     def test_switch_reopen_and_restore_v1(self):
         archive = self.app.store.export()
         archive.pop("background")  # Original v1.0.0 backup.
+        archive.pop("backgroundFrames")
         archive["settings"].pop("artworkDir")
         with patch.object(self.app, "background_catalog", return_value=self.rows):
             listing = self.app.handle("backgrounds.list", {})
@@ -69,6 +71,141 @@ class BackgroundTest(unittest.TestCase):
         with patch.object(restored, "background_catalog", return_value={"launcher.current": self.rows["launcher.current"]}):
             moved = restored.handle("backgrounds.list", {})
             self.assertEqual((moved["selection"], moved["activeId"]), ("game.scene", "launcher.current"))
+
+    def test_frames_use_real_ids_and_leave_auto_or_manual_selection_intact(self):
+        self.rows["launcher.current"]["path"].write_bytes(b"scene image")
+        self.app.store.set_artwork_folder(str(self.root))
+        with patch.object(self.app, "background_catalog", return_value=self.rows):
+            handle = self.app.handle
+            listing = handle("backgrounds.list", {})
+            self.assertEqual(listing["folder"], str(self.root))
+            self.assertTrue(all(row["focus"] == row["defaultFocus"] == {"x": 50, "y": 40}
+                                for row in listing["items"]))
+            target = {"id": listing["activeId"]}
+            saved = handle("backgrounds.frame", target | {"x": 0, "y": 100})
+            self.assertEqual(saved, handle("backgrounds.list", {}))
+            self.assertEqual((saved["selection"], saved["activeId"], saved["folder"]),
+                             ("auto", target["id"], str(self.root)))
+            self.assertEqual(saved["items"][0]["focus"], {"x": 0, "y": 100})
+            self.assertEqual(saved["items"][1], listing["items"][1])
+            invalid = [None, {}, [], {"id": "auto", "reset": True}, {"id": "missing", "x": 0, "y": 0},
+                       {"id": [], "reset": True}, target, target | {"x": 20}, target | {"y": 30},
+                       target | {"reset": 1}, target | {"reset": False}, target | {"x": 1, "y": 2, "extra": 0},
+                       target | {"x": 1, "y": 2, "reset": True}]
+            for value in (None, True, False, "0", 0.0, float("inf"), float("nan"), -1, 101):
+                invalid.extend((target | {"x": value, "y": 40}, target | {"x": 50, "y": value}))
+            for payload in invalid:
+                with self.subTest(payload=payload), self.assertRaises(ValueError):
+                    handle("backgrounds.frame", payload)
+            self.assertEqual(handle("backgrounds.list", {}), saved)
+            handle("backgrounds.select", {"id": "game.scene"})
+            reset = handle("backgrounds.frame", target | {"reset": True})
+            self.assertEqual(reset["selection"], "game.scene")
+            self.assertEqual(reset["items"], listing["items"])
+            self.assertEqual(handle("backgrounds.frame", target | {"reset": True}), reset)
+            self.assertEqual(self.app.store.export()["backgroundFrames"], {})
+
+    def test_frames_follow_artwork_across_launcher_rotation_and_source_changes(self):
+        original = self.rows["launcher.current"]
+        original["path"].write_bytes(b"original artwork")
+        rows = {original["id"]: original}
+        point = {"x": 79, "y": 26}
+        with patch.object(self.app, "background_catalog", return_value=rows):
+            self.app.handle("backgrounds.frame", {"id": original["id"], **point})
+            digest = hashlib.sha256(b"original artwork").hexdigest()
+            previous = "launcher.cached-" + digest[:24]
+            moved = original["path"].rename(self.root / "previous.jpg")
+            rows[previous] = original | {"id": previous, "path": moved}
+            rows["local.picture"] = original | {"id": "local.picture", "path": moved}
+            original["path"].write_bytes(b"next artwork")
+            listing = self.app.handle("backgrounds.list", {})
+            current, cached, local = listing["items"]
+            self.assertEqual(current["focus"], current["defaultFocus"])
+            self.assertEqual(cached["focus"], point)
+            self.assertEqual(local["focus"], local["defaultFocus"])
+            self.app.handle("backgrounds.frame", {"id": "local.picture", "x": 15, "y": 8})
+            other = self.root / "another" / moved.name
+            other.parent.mkdir()
+            other.write_bytes(b"different artwork under the same relative name")
+            rows["local.picture"]["path"] = other
+            changed = self.app.handle("backgrounds.list", {})["items"][2]
+            self.assertEqual(changed["focus"], changed["defaultFocus"])
+            other.write_bytes(moved.read_bytes())
+            self.assertEqual(self.app.handle("backgrounds.list", {})["items"][2]["focus"], {"x": 15, "y": 8})
+            self.app.handle("backgrounds.frame", {"id": previous, "reset": True})
+            self.assertEqual(set(self.app.store.export()["backgroundFrames"]), {"local.picture"})
+
+    def test_refresh_recognizes_artwork_replaced_with_its_original_size_and_timestamp(self):
+        row = self.rows["launcher.current"]
+        path = row["path"]
+        path.write_bytes(b"first scene")
+        info = path.stat()
+        with (patch.object(self.app, "installation", return_value={}),
+              patch("launcher_art.artwork", return_value=[row])):
+            self.app.handle("backgrounds.frame", {"id": row["id"], "x": 4, "y": 93})
+            path.write_bytes(b"other scene")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            refreshed = self.app.handle("backgrounds.list", {"refresh": True})["items"][0]
+            self.assertEqual(refreshed["focus"], refreshed["defaultFocus"])
+            path.write_bytes(b"first scene")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            self.assertEqual(self.app.handle("backgrounds.list", {"refresh": True})["items"][0]["focus"],
+                             {"x": 4, "y": 93})
+            with patch("backgrounds._read_local_digest", side_effect=AssertionError("repeat hash")):
+                self.assertEqual(self.app.handle("backgrounds.list", {})["items"][0]["focus"], {"x": 4, "y": 93})
+            path.write_bytes(b"other scene")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            saved = self.app.handle("backgrounds.frame", {"id": row["id"], "x": 80, "y": 7})
+            self.assertEqual(saved["items"][0]["focus"], {"x": 80, "y": 7})
+            expected = {hashlib.sha256(b"first scene").hexdigest(): {"x": 4, "y": 93},
+                        hashlib.sha256(b"other scene").hexdigest(): {"x": 80, "y": 7}}
+            self.assertEqual(self.app.store.export()["backgroundFrames"][row["id"]], expected)
+
+    def test_parallel_windows_merge_frame_updates_to_different_images(self):
+        rows = {r["id"]: r for r in website_art.artwork({}, self.root)}
+        expected = {"web.home-kv": {"x": 100, "y": 0}, "web.abby": {"x": 0, "y": 100}}
+        other = Application(self.root)
+        ready = threading.Barrier(2)
+
+        def save(app, identifier):
+            ready.wait(timeout=5)
+            return app.handle("backgrounds.frame", {"id": identifier, **expected[identifier]})
+
+        with (patch.object(self.app, "background_catalog", return_value=rows),
+              patch.object(other, "background_catalog", return_value=rows), ThreadPoolExecutor(2) as workers):
+            writes = {identifier: workers.submit(save, app, identifier)
+                      for app, identifier in zip((self.app, other), expected)}
+            for identifier, write in writes.items():
+                item = next(r for r in write.result(timeout=5)["items"] if r["id"] == identifier)
+                self.assertEqual(item["focus"], expected[identifier])
+            listing = self.app.handle("backgrounds.list", {})
+            self.assertEqual({r["id"]: r["focus"] for r in listing["items"] if r["id"] in expected}, expected)
+
+    def test_gallery_reads_all_frame_overrides_in_one_query(self):
+        rows = {row["id"]: row for row in website_art.artwork({}, self.root)}
+        first = next(iter(rows.values()))
+        connect = self.app.store.connect
+        statements = []
+
+        def traced_connect():
+            db = connect()
+            db.set_trace_callback(statements.append)
+            return db
+
+        with (patch.object(self.app, "background_catalog", return_value=rows),
+              patch.object(self.app.store, "connect", side_effect=traced_connect)):
+            self.app.handle("backgrounds.frame", {"id": first["id"], "x": 28, "y": 63})
+            statements.clear()
+            self.app.handle("backgrounds.list", {})
+            initial = list(statements)
+            for offset in range(100):
+                identifier = f"web.picture-{offset}"
+                rows[identifier] = first | {"id": identifier}
+            statements.clear()
+            listing = self.app.handle("backgrounds.list", {})
+            self.assertEqual(len(listing["items"]), len(rows))
+            self.assertEqual(statements, initial)
+            self.assertEqual(sum("FROM background_frames" in sql for sql in statements), 1)
 
     def test_automatic_prefers_illustration_but_manual_selection_accepts_interface_texture(self):
         texture = self.rows["launcher.current"] | {"id": "game.fade", "automatic": False}
@@ -198,6 +335,9 @@ class BackgroundTest(unittest.TestCase):
                 self.assertNotIn("previewUrl", item)
                 selected = self.app.handle("backgrounds.select", {"id": identifier})
                 self.assertEqual(selected["items"], listing["items"])
+                framed = self.app.handle("backgrounds.frame", {"id": identifier, "x": 35, "y": 72})
+                self.assertEqual(next(i["focus"] for i in framed["items"] if i["id"] == identifier), {"x": 35, "y": 72})
+                self.assertEqual(self.app.handle("backgrounds.frame", {"id": identifier, "reset": True}), selected)
                 with self.assertRaises(FileNotFoundError):
                     library.preview(rows, identifier)
             self.assertFalse((library.directory / "website").exists())
