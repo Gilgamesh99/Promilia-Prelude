@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 
 const interval = 30 * 60 * 1000;
+const shortInterval = 60 * 1000;
 const writing = ['verifying', 'installing', 'recovering'];
 const phases = {
   checking: '正在检查版本', planning: '正在计算下载量', downloading: '正在下载', verifying: '正在校验文件',
@@ -11,31 +12,53 @@ const phases = {
 export function createUpdates({api, el, button, notify, errorText, dateTime, sizeText, readState, launch,
   settingsSection, settingsFocus, gamePathFocus, confirmAction}) {
   let state, data = {}, problem = '', pending, timer, render;
-  let lastCheck = 0, rescan = false, confirming = false;
+  let lastCheck = null, rescan = false, confirming = false;
   const open = () => settingsFocus('#game-updates');
   const launchLock = () => pending?.action === 'install' ? phases.installing :
     (writing.includes(data.phase) || data.phase === 'recovery') ? phases[data.phase] : '';
   const bytes = n => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : sizeText(n);
   const progress = () => data.total > 0 ? Math.min(100, Math.floor(100 * data.done / data.total)) + '%' : '';
+  const preloaded = () => data.kind === 'preload' && data.phase === 'ready';
 
-  function checkIfDue() {
-    if (pending || confirming || data.busy || data.phase === 'recovery' || !state?.game?.gameExe) return;
-    if (Date.now() - lastCheck >= interval) request('check');
+  // checkedAt belongs to the long-lived local service. Every new window needs a fresh
+  // catalog, but a check or transfer already in progress must be reattached, not restarted.
+  function checkIfDue(maxAge = interval) {
+    if (pending || confirming || data.busy || data.phase === 'recovery' ||
+        !state?.game?.gameExe || !state.game.launcherExe) return;
+    if (preloaded() || problem || (data.error && !data.target)) maxAge = Math.min(maxAge, shortInterval);
+    if (lastCheck === null || Date.now() - lastCheck >= maxAge) request('check');
   }
 
+  function reopen() {
+    if (pending?.action === 'check' || data.phase === 'checking' || confirming || launchLock()) return;
+    // A preload can become a live update while its download is still running.
+    if (data.busy && data.kind !== 'preload') return;
+    lastCheck = null;
+    checkIfDue();
+  }
+
+  window.addEventListener('online', reopen);
+  window.addEventListener('focus', () => checkIfDue(shortInterval));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reopen(); });
+  window.chrome?.webview?.addEventListener('message', ({data}) => {
+    if (data === 'window:reopen') reopen();
+  });
+
   // Keep one request chain across routes. A user action can supersede a read-only poll.
-  async function request(action, payload = {}, pathChanged = false) {
+  async function request(action, payload = {}) {
     if (pending && pending.action !== 'status') return;
     clearTimeout(timer);
     const job = pending = {action};
-    if (action === 'check') lastCheck = Date.now();
+    if (['check', 'start', 'install'].includes(action)) lastCheck = Date.now();
     if (action !== 'status') render?.();
     try {
       const next = await api('updates.' + action, payload);
       if (pending !== job) return;
+      // Adopt an in-flight check. Do not let an old response suppress the opening check,
+      // or let a delayed one overwrite a pause, an installation result or a failure.
+      if (next.phase === 'checking' || (data.busy && !next.busy && next.phase !== 'ready')) lastCheck = Date.now();
       data = next;
       problem = '';
-      if (data.checkedAt && !pathChanged) lastCheck = Math.max(lastCheck, Math.min(data.checkedAt, Date.now()));
       if (action === 'install' || action === 'recover' || writing.includes(data.phase)) rescan = true;
       if (rescan && !data.busy) {
         rescan = false;
@@ -48,30 +71,30 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     } finally {
       if (pending === job) {
         pending = null;
-        render?.();
         if (data.busy) timer = setTimeout(() => request('status'), problem ? 4000 : 800);
         else if (action === 'status' && !problem) checkIfDue();
+        render?.();
       }
     }
   }
 
   function sync(next) {
     const first = !state;
-    const changed = ['gameDir', 'launcherDir'].some(key => next.game?.[key] !== state?.game?.[key]);
-    const refresh = next.running !== state?.running || next.game?.version !== state?.game?.version;
+    const changed = ['gameDir', 'launcherDir', 'gameExe', 'launcherExe'].some(key => next.game?.[key] !== state?.game?.[key]);
+    const newVersion = next.game?.version !== state?.game?.version && next.game?.version !== data.current;
+    const refresh = next.running !== state?.running;
     state = next;
-    if (first || changed) {
+    if (first || ((changed || newVersion) && !writing.includes(data.phase))) {
       pending = null;
       data = {};
-      lastCheck = 0;
+      lastCheck = null;
       rescan = false;
       problem = '';
-      request('status', {}, !first);
+      request('status');
     } else if (refresh && !pending) request('status');
     else checkIfDue();
     render?.();
   }
-  window.addEventListener('focus', checkIfDue);
 
   function primary() {
     if (!state) return;
@@ -85,7 +108,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     if (data.canStart) {
       if (data.phase === 'paused') return ['start', '继续下载', 'play'];
       if (data.phase === 'error') return ['start', '重试下载', 'refresh'];
-      return ['start', data.kind === 'preload' ? '预下载' : '下载更新', 'download'];
+      return ['start', data.kind === 'preload' ? '预下载' : '更新游戏', 'download'];
     }
   }
 
@@ -148,7 +171,20 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     return {bar, paint};
   }
 
-  function home(syncPlay) {
+  function checking() {
+    return pending?.action === 'check' || data.phase === 'checking' ||
+      (pending?.action === 'status' && lastCheck === null && !data.busy && Boolean(state?.game?.launcherExe));
+  }
+
+  function homeStatus() {
+    if (checking()) return '正在检查版本…';
+    if (data.kind === 'update') return data.canInstall ? '可安装更新' : '有新版本';
+    if (data.kind === 'preload' && data.canStart && data.phase === 'idle') return '可预下载';
+    return !data.target && data.current && data.current === data.released && !problem && !data.error ? '已是最新版本' : '游戏已就绪';
+  }
+
+  function home(syncPlay, split) {
+    checkIfDue(preloaded() ? 0 : shortInterval);
     const version = button('版本管理', null, 'game-version', open);
     const label = version.firstElementChild;
     version.append(icon('chevron', 13));
@@ -165,16 +201,33 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     detail.append(summary, icon('chevron', 14));
     detailGroup.append(detail, line.bar);
     transfer.append(detailGroup, action.control, status);
+    transfer.hidden = true;
+    split.after(transfer);
     render = () => {
       syncPlay();
       const current = data.current || state?.game?.version;
       const issue = problem || data.error;
       label.textContent = current ? '版本 ' + current : '版本管理';
-      if (issue && !data.target && state?.game?.gameExe) label.textContent += ' · 检查失败';
+      if (state?.game?.gameExe && !launchLock()) {
+        if (!state.game.launcherExe) label.textContent += ' · 待定位官方启动器';
+        else if (issue && !checking() && !data.target) label.textContent += ' · 检查失败';
+      }
       version.setAttribute('aria-label', current ? label.textContent + '，游戏版本管理' : '游戏版本管理');
+      // Leave the controls in place during a background refresh without offering stale actions.
+      if (checking() && data.target) {
+        action.control.disabled = true;
+        return;
+      }
       const spec = primary();
       transfer.hidden = !launchLock() && (!data.target || !state?.game?.gameExe || !state.game.launcherExe);
       if (transfer.hidden) return;
+      // Keep keyboard order in step with the visible primary action. A preload never displaces Play.
+      const update = data.kind === 'update';
+      if (transfer.classList.contains('is-update') !== update) {
+        transfer.classList.toggle('is-update', update);
+        if (update) { transfer.prepend(action.control); split.before(transfer); }
+        else { detailGroup.after(action.control); split.after(transfer); }
+      }
       const preload = data.kind === 'preload';
       const name = preload ? '预下载' : '正式版';
       const caption = phases[data.phase];
@@ -193,7 +246,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
       action.paint(spec);
     };
     render();
-    return {version, transfer};
+    return version;
   }
 
   function statusText() {
@@ -201,8 +254,9 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     if (launchLock()) return launchLock();
     if (!state.game?.gameExe) return '尚未定位游戏';
     if (!state.game.launcherExe) return '尚未定位官方启动器';
+    if (checking()) return phases.checking;
     if (problem || data.phase === 'error' || data.error) return '更新遇到问题';
-    if (data.phase === 'ready' && data.kind === 'preload') return '预下载已完成';
+    if (preloaded()) return '预下载已完成';
     if (phases[data.phase]) return phases[data.phase];
     if (data.target) return data.kind === 'preload' ? '新版本可预下载' : '有正式版更新';
     return data.checkedAt && data.released ? '已是最新版本' : '尚未检查版本';
@@ -213,6 +267,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     if (data.phase === 'recovery') return '请先关闭游戏和官方启动器，再恢复上次安装前的文件。';
     if (!state?.game?.gameExe) return '请选择游戏安装目录，保存后会自动检查版本。';
     if (!state.game.launcherExe) return '检查更新需要官方启动器组件。请定位官方启动器目录并保存。';
+    if (preloaded()) return '正式版发布后，首页会在自动检查时显示可用的安装或更新操作。';
     if (data.kind === 'preload') return '预下载期间可以正常游玩。正式版发布后，再确认安装。';
     if (data.canInstall || data.phase === 'ready') return '请先关闭游戏和官方启动器，再确认安装更新。';
     if (data.target) return '下载期间可以正常游玩。文件校验完成后，需另行确认安装。';
@@ -221,7 +276,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   }
 
   function panel() {
-    const section = settingsSection('download', '游戏版本管理', '检查正式版更新和预下载。自动检查只获取版本信息。');
+    const section = settingsSection('download', '游戏版本管理', '打开星原序曲时自动检查游戏版本。可用的更新和预下载会显示在首页。');
     section.id = 'game-updates';
     section.tabIndex = -1;
     section.setAttribute('aria-label', '游戏版本管理');
@@ -283,5 +338,5 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     return section;
   }
 
-  return {sync, open, home, panel, launchLock, detach: () => { render = null; }};
+  return {sync, open, home, homeStatus, panel, launchLock, detach: () => { render = null; }};
 }

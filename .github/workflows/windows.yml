@@ -15,6 +15,7 @@ jobs:
           architecture: x64
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+      - run: node --test tests/updates.test.mjs
       - run: python -m pip install -r requirements-build.txt
       - run: python build.py
       - uses: actions/upload-artifact@v4

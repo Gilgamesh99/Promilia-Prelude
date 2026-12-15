@@ -20,6 +20,7 @@ internal sealed class PreludeWindow : Form
     private static readonly Regex AppearanceMessage = new Regex(
         @"\A""appearance:(light|dark):(none|[0-9a-f]{6})""\z", RegexOptions.CultureInvariant);
     private const int WmSettingChange = 0x001a, WmThemeChanged = 0x031a;
+    private const int WmReopen = 0x8001; // WM_APP + 1, native.focus_window
     private const int WmGetIcon = 0x007f, WmSetIcon = 0x0080, WmNcDestroy = 0x0082, WmDpiChanged = 0x02e0;
     private const int IconSmall = 0, IconBig = 1, IconSmall2 = 2;
     private const int ImageIcon = 1, SmCxIcon = 11, SmCyIcon = 12, SmCxSmIcon = 49, SmCySmIcon = 50;
@@ -159,6 +160,12 @@ internal sealed class PreludeWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == WmReopen)
+        {
+            if (loaded && !closing && acceptsAppearance && IsLocalPage(browser.CoreWebView2.Source))
+                browser.CoreWebView2.PostWebMessageAsString("window:reopen");
+            return;
+        }
         if (message.Msg == WmGetIcon)
         {
             long kind = message.WParam.ToInt64();

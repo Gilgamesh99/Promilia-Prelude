@@ -712,12 +712,14 @@ function renderHome(host) {
     try { await launch('game', play); }
     finally { starting = false; if (host.isConnected) syncPlay(); }
   });
-  const {version, transfer} = updates.home(syncPlay);
+  const split = launchSplit(play);
+  actions.append(split);
+  const version = updates.home(syncPlay, split);
   status.append(dot, statusText, version);
   titleGroup.append(wordmark, heroTitle, status);
   const lastSession = el('span', 'hero-last-session');
   lastSession.hidden = true;
-  actions.append(launchSplit(play), transfer, lastSession);
+  actions.append(lastSession);
   content.append(titleGroup, actions);
   const mediaNote = el('p', 'hero-media-note');
   mediaNote.dataset.backgroundNote = '';
@@ -739,7 +741,8 @@ function renderHome(host) {
   function syncPlay() {
     const game = state?.game;
     const lock = updates.launchLock();
-    statusText.textContent = lock || (!state ? '正在读取安装状态…' : state.running ? '游戏运行中' : game?.gameExe ? '游戏已就绪' : '尚未定位游戏');
+    statusText.textContent = lock || (!state ? '正在读取安装状态…' : state.running ? '游戏运行中' :
+      game?.gameExe ? updates.homeStatus() : '尚未定位游戏');
     dot.classList.toggle('ready', !lock && Boolean(game?.gameExe || state?.running));
     play.disabled = !state || Boolean(state.running || lock);
     const ready = Boolean(game?.gameExe);

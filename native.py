@@ -59,6 +59,8 @@ def focus_window(pid):
             user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
         if not user.SetForegroundWindow(hwnd):
             user.FlashWindow(hwnd, True)
+        # A second launch can reuse a window that already has focus.
+        user.PostMessageW(hwnd, 0x8001, 0, 0)  # WM_APP + 1, PreludeWindow.WmReopen
         return False
 
     user.EnumWindows(visit, 0)
