@@ -1,0 +1,114 @@
+.toolbox { container: toolbox / inline-size; min-width: 0; color: var(--ink); }
+.toolbox-bar, .toolbox-search, .toolbox-filters, .toolbox-meta, .toolbox-footer { display: flex; align-items: center; }
+.toolbox-bar { gap: clamp(10px, 1.4cqi, 20px); margin-bottom: clamp(14px, 1.8cqi, 24px); }
+.toolbox-search, .toolbox-card, .toolbox-empty {
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--toolbar-material, var(--panel));
+  box-shadow: inset 0 1px var(--edge-light, transparent);
+}
+.toolbox-search { flex: 0 1 360px; gap: 7px; min-width: 0; padding-inline: 11px 3px; border-color: var(--line-strong); color: var(--muted); }
+.toolbox-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.toolbox-search input { flex: 1; min-width: 0; min-height: 40px; padding: 4px 0; border: 0; outline: 0; color: var(--ink); background: transparent; }
+.toolbox-search input::-webkit-search-cancel-button { display: none; }
+.toolbox button { overflow-wrap: anywhere; }
+.toolbox :is(.toolbox-clear, .toolbox-filter, .toolbox-only, .toolbox-save, .toolbox-open) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 37px; padding: 6px 12px;
+  border: 1px solid transparent; border-radius: var(--control-radius); color: var(--muted); background: transparent;
+  font: 540 14px/1.4 var(--font-ui); transition: background-color 130ms, border-color 130ms, color 130ms;
+}
+.toolbox .toolbox-clear, .toolbox .toolbox-save { flex: none; width: 36px; min-height: 36px; padding: 0; }
+.toolbox-filters { flex: none; gap: 3px; }
+.toolbox .toolbox-only { margin-inline-start: auto; flex: none; border-color: var(--line-strong); }
+.toolbox-bookmark { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; }
+.toolbox [aria-pressed='true'] .toolbox-bookmark { fill: currentColor; }
+.toolbox :is(.toolbox-filter, .toolbox-clear, .toolbox-save, .toolbox-only):is(:hover, :focus-visible) { background: var(--soft); color: var(--ink); }
+.toolbox :is(.toolbox-filter, .toolbox-only)[aria-pressed='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.toolbox-count { flex: none; min-width: 3.5em; color: var(--quiet); font-size: 13px; font-variant-numeric: tabular-nums; text-align: end; }
+.toolbox-filters + .toolbox-count { margin-inline-start: auto; }
+
+.toolbox-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+  gap: clamp(14px, 1.65cqi, 24px); padding: 0; list-style: none;
+}
+.toolbox-card {
+  container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto;
+  min-width: 0; overflow-wrap: anywhere; transition: border-color 160ms, box-shadow 160ms;
+  --tone: var(--ambient-sky, var(--accent-soft));
+}
+.toolbox-card[data-kind='guide'] { --tone: var(--ambient-sand, var(--soft)); }
+.toolbox-card:is(:hover, :focus-within) { border-color: var(--accent-line); box-shadow: 0 5px 18px var(--shadow); }
+.toolbox-visual {
+  position: relative; isolation: isolate; display: grid; place-items: center; min-height: clamp(124px, 47cqi, 216px);
+  overflow: hidden; border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; background: var(--tone);
+  background: radial-gradient(ellipse at 78% 4%, var(--panel), transparent 60%),
+    linear-gradient(135deg, var(--tone), color-mix(in srgb, var(--tone) 68%, var(--panel)) 51%, var(--tone));
+}
+.toolbox-visual::before, .toolbox-visual::after {
+  content: ''; position: absolute; width: 108%; height: 75%; transform: rotate(-12deg);
+  border: 1px solid var(--line); border-radius: 50%; pointer-events: none;
+}
+.toolbox-visual::after { width: 78%; height: 180%; transform: rotate(28deg); }
+.toolbox-emblem {
+  position: relative; display: grid; place-items: center; width: 70px; aspect-ratio: 1; color: var(--accent);
+  border: 1px solid var(--line); border-radius: 50%; background: var(--panel); box-shadow: 0 6px 18px var(--shadow);
+}
+.toolbox-emblem::before { content: ''; position: absolute; inset: -7px; border: 1px solid var(--line-strong); border-radius: 50%; }
+.toolbox-emblem .ui-icon:nth-child(2) { position: absolute; inset: -7px -9px auto auto; }
+.toolbox-emblem .ui-icon:nth-child(3) { position: absolute; inset: auto auto 1px -14px; }
+.tool-art { width: 52px; height: 52px; filter: drop-shadow(0 2px 2px rgb(14 48 84 / 12%)); }
+.toolbox-card:nth-child(4n+2) { --tone: var(--ambient-lilac, var(--accent-soft)); }
+.toolbox-card:nth-child(4n+3) { --tone: color-mix(in srgb, #f4ad68 26%, var(--panel)); }
+.toolbox-card:nth-child(4n) { --tone: color-mix(in srgb, #5cc0ae 28%, var(--panel)); }
+.toolbox-emblem:has(.tool-art) { background: #fffaf1; color: #8c5a14; }
+.toolbox-heading {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 6px 8px; padding: 15px 16px 0;
+}
+.toolbox-meta { flex-wrap: wrap; gap: 3px 6px; color: var(--accent); font-size: 13px; font-weight: 580; }
+.toolbox-topic { margin-inline-start: 3px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line-strong); color: var(--muted); font-weight: 480; }
+.toolbox-heading h2 { grid-column: 1; font: 650 clamp(17px, 5.7cqi, 20px)/1.45 var(--font-ui); }
+.toolbox .toolbox-save { grid-area: 1 / 2 / 3 / 3; align-self: start; margin: -5px -5px 0 0; }
+.toolbox .toolbox-save[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.toolbox-save[aria-busy='true'] .toolbox-bookmark { opacity: .55; }
+.toolbox-description { padding: 9px 16px 0; color: var(--muted); line-height: 1.7; white-space: pre-line; }
+.toolbox-footer { flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 15px 16px 0; padding-block: 10px 12px; border-top: 1px solid var(--line); }
+.toolbox-source { min-width: 0; padding: 3px 8px; border-radius: 4px; color: var(--muted); background: var(--section-material, var(--soft)); font-size: 13px; }
+.toolbox .toolbox-open { margin-inline-start: auto; background: var(--accent-soft); color: var(--accent); font-weight: 610; }
+.toolbox .toolbox-open:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); }
+.toolbox .toolbox-open:active { background: var(--accent-hover); }
+
+/* Reserve the full description's height in the image row, even before hover. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) and (forced-colors: none) {
+  .toolbox-card { grid-template-rows: auto 1fr auto; }
+  .toolbox-visual, .toolbox-description { grid-area: 1 / 1; }
+  .toolbox-description {
+    position: relative; display: grid; align-content: center; padding: 16px 18px; color: var(--ink);
+    background: var(--dialog-material, var(--panel)); border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+    box-shadow: inset 0 -1px var(--line); opacity: 0; transition: opacity 160ms var(--ease-out);
+  }
+  .toolbox-card:is(:hover, :focus-within) .toolbox-description { opacity: 1; }
+}
+
+@container toolbox (max-width: 780px) {
+  .toolbox-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; }
+  .toolbox-filters { grid-area: 2 / 1 / 3 / -1; }
+  .toolbox-count { grid-column: -2; }
+}
+@container toolbox (max-width: 440px) {
+  .toolbox-bar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .toolbox .toolbox-only { padding-inline: 7px; gap: 4px; }
+  .toolbox-filters { display: grid; grid-template-columns: .75fr repeat(2, minmax(0, 1fr)); gap: 2px; }
+  .toolbox .toolbox-filter { min-width: 0; padding-inline: 1px; }
+  .toolbox-count { position: absolute; width: 1px; min-width: 0; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (any-pointer: coarse) {
+  .toolbox :is(.toolbox-filter, .toolbox-only, .toolbox-open, .toolbox-save, .toolbox-clear, input) { min-height: 44px; }
+  .toolbox :is(.toolbox-save, .toolbox-clear) { width: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toolbox :is(button, .toolbox-card, .toolbox-description) { transition: none; }
+}
+@media (forced-colors: active) {
+  .toolbox :is(.toolbox-bar, .toolbox-card) button { border-color: ButtonText; }
+  .toolbox :is(.toolbox-bar, .toolbox-card) button[aria-pressed='true'] { forced-color-adjust: none; color: HighlightText; background: Highlight; border-color: Highlight; }
+  .toolbox :focus-visible { outline-color: Highlight; }
+  .toolbox-visual { border-bottom: 1px solid CanvasText; }
+}

@@ -1,0 +1,145 @@
+[
+  {
+    "id": "valley",
+    "kind": "tool",
+    "topic": "探索",
+    "title": "新芽山谷地图",
+    "description": "查看倚风林地、雾叶密林等区域的位置，按星脉节点、钓鱼点和宝箱规划路线。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E6%96%B0%E8%8A%BD%E5%B1%B1%E8%B0%B7%E5%A4%A7%E5%9C%B0%E5%9B%BE",
+    "alternate": "https://promilia.wiki/map"
+  },
+  {
+    "id": "capture",
+    "kind": "tool",
+    "topic": "奇波",
+    "title": "星结概率模拟",
+    "description": "选择目标奇波、世界等级和星结卡，比较单次与连续投掷的捕获概率。",
+    "url": "https://promilia.wiki/capture",
+    "source": "promilia.wiki"
+  },
+  {
+    "id": "starting",
+    "kind": "guide",
+    "topic": "新手",
+    "title": "开荒流程与配队",
+    "description": "了解前期推图、体力分配和家园分工，参考四星火队等起步阵容。",
+    "source": "taptap.cn",
+    "url": "https://www.taptap.cn/app/593829/strategy/entity-collection/425399"
+  },
+  {
+    "id": "heroes",
+    "kind": "tool",
+    "topic": "角色",
+    "title": "角色图鉴",
+    "description": "按元素、职业或阵营筛选角色，打开详情对照技能、星赐和定弦效果。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E8%A7%92%E8%89%B2%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/hero"
+  },
+  {
+    "id": "home",
+    "kind": "guide",
+    "topic": "家园",
+    "title": "家园生产与探索攻略",
+    "description": "按家园生产、奇波玩法和探索技巧查找攻略，参考牧场分工与区域探索路线。",
+    "source": "taptap.cn",
+    "url": "https://www.taptap.cn/app/593829/strategy"
+  },
+  {
+    "id": "companions",
+    "kind": "tool",
+    "topic": "奇波",
+    "title": "奇波图鉴",
+    "description": "按种族、成长阶段和体型查找奇波，查看获取方式、家园能力与技能。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/pet"
+  },
+  {
+    "id": "market",
+    "kind": "tool",
+    "topic": "家园",
+    "title": "家园生产规划",
+    "description": "按建筑、库存和生产时间比较农产品与工艺品的生产安排。",
+    "url": "https://promilia.wiki/market",
+    "source": "promilia.wiki"
+  },
+  {
+    "id": "elements",
+    "kind": "guide",
+    "topic": "战斗",
+    "title": "元素克制对照表",
+    "description": "对照属性关系图查看元素间的克制方向，选择适合应对目标的出战角色。",
+    "source": "gamersky.com",
+    "url": "https://www.gamersky.com/handbook/202602/2096718.shtml"
+  },
+  {
+    "id": "growth",
+    "kind": "tool",
+    "topic": "奇波",
+    "title": "奇波进化条件",
+    "description": "沿成长路线查找奇波的下一形态，提前准备进化所需等级和材料。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E6%88%90%E9%95%BF",
+    "alternate": "https://promilia.wiki/pet"
+  },
+  {
+    "id": "spirits",
+    "kind": "tool",
+    "topic": "养成",
+    "title": "灵子属性查询",
+    "description": "按稀有度、职业和属性筛选灵子，对照不同等级的属性加成与专属技能。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E7%81%B5%E5%AD%90%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/soulessence"
+  },
+  {
+    "id": "raising",
+    "kind": "guide",
+    "topic": "奇波",
+    "title": "奇波培养与分工",
+    "description": "从捕捉、喂食到进化和词条调整，了解战斗与家园采集奇波的培养区别。",
+    "source": "m.ali213.net",
+    "url": "https://m.ali213.net/news/gl2610/1815301.html"
+  },
+  {
+    "id": "events",
+    "kind": "tool",
+    "topic": "活动",
+    "title": "活动与观测日历",
+    "description": "按时间线查看活动和观测的开放日期、结束时间及可领取的奖励。",
+    "url": "https://promilia.wiki/events",
+    "source": "promilia.wiki"
+  },
+  {
+    "id": "outfits",
+    "kind": "tool",
+    "topic": "养成",
+    "title": "装备套装效果",
+    "description": "按装备部位和套装查找装备，对比两件套与四件套的加成和触发条件。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E8%A3%85%E5%A4%87%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/equipment"
+  },
+  {
+    "id": "items",
+    "kind": "tool",
+    "topic": "材料",
+    "title": "材料与物品图鉴",
+    "description": "按角色养成、奇波进化和家园生产查找材料，也可查询鱼饵、鱼竿与鱼类。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E7%89%A9%E5%93%81%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/items"
+  },
+  {
+    "id": "cooking",
+    "kind": "tool",
+    "topic": "家园",
+    "title": "料理效果查询",
+    "description": "按用途和饱腹值筛选料理，查看不同品质的料理能提供哪些战斗增益。",
+    "source": "wiki.biligame.com",
+    "url": "https://wiki.biligame.com/ap/%E6%96%99%E7%90%86%E4%B8%80%E8%A7%88",
+    "alternate": "https://promilia.wiki/food"
+  }
+]

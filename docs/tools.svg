@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 478" width="1120" height="478" role="img" aria-labelledby="preview-title">
+  <title id="preview-title">工具与攻略卡片示意，星结概率模拟处于悬停状态</title>
+  <defs>
+    <linearGradient id="g0" x2="1" y2="1"><stop stop-color="#b9e4ee"/><stop offset="1" stop-color="#fffaf4"/></linearGradient>
+    <linearGradient id="g1" x2="1" y2="1"><stop stop-color="#b1c7ee"/><stop offset="1" stop-color="#fffaf4"/></linearGradient>
+    <linearGradient id="g2" x2="1" y2="1"><stop stop-color="#f5dfbe"/><stop offset="1" stop-color="#fffaf4"/></linearGradient>
+    <linearGradient id="bg" x2="0.85" y2="0.8"><stop stop-color="#e0eff5"/><stop offset="0.55" stop-color="#f5f2fb"/><stop offset="1" stop-color="#f9efe6"/></linearGradient>
+  </defs>
+  <rect width="1120" height="478" rx="24" fill="url(#bg)"/>
+  <g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#24354d">
+    <text x="35" y="58" font-size="32" font-weight="700">工具与攻略</text>
+    <rect x="894" y="22" width="190" height="46" rx="16" fill="#304d76"/>
+    <text x="989" y="52" fill="white" font-size="19" text-anchor="middle">＋　收录网站</text>
+    <path d="M36 87H1084" stroke="#405579" stroke-opacity=".2"/>
+    <g transform="translate(35 111)">
+      <rect width="340" height="332" rx="18" fill="#fff" opacity=".87"/>
+      <rect width="340" height="161" rx="18" fill="url(#g0)"/>
+      <rect y="137" width="340" height="24" fill="#fff" opacity=".2"/>
+      <ellipse cx="170" cy="80" rx="156" ry="42" transform="rotate(-13 170 80)" fill="none" stroke="#fff" stroke-width="2"/>
+      <circle cx="170" cy="80" r="48" fill="#fffaf1" stroke="white" stroke-width="4"/>
+      <g transform="translate(138 48)">
+    <g stroke="#223958" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#57c2ac" d="M5 17 23 9l18 7 18-8v39l-18 8-18-7-18 7Z"/>
+      <path fill="none" d="M23 9v39m18-32v39M9 42q5-18 15-11t14 2"/>
+      <path fill="#ffdc87" d="M53 19a9 9 0 1 0-18 0q0 8 9 17 9-9 9-17Z"/>
+      <circle cx="44" cy="19" r="3"/>
+    </g>
+  </g>
+      <text x="21" y="197" font-size="16" fill="#496783">工具网站　|　探索</text>
+      <text x="21" y="233" font-size="23" font-weight="650">新芽山谷地图</text>
+      <path d="M293 185h18v26l-9-6-9 6z" stroke="#375481" stroke-width="2" fill="#375481"/>
+      <path d="M21 254H318" stroke="#d8e0e7"/>
+      <text x="21" y="298" font-size="16" fill="#49617c">wiki.biligame.com</text>
+      <rect x="205" y="273" width="113" height="36" rx="9" fill="#dfedf6"/>
+      <text x="262" y="298" text-anchor="middle" font-size="16" fill="#28496e">打开工具 ↗</text>
+    </g>
+    <g transform="translate(390 111)">
+      <rect width="340" height="332" rx="18" fill="#fff" opacity=".87"/>
+      <rect width="340" height="161" rx="18" fill="url(#g1)"/>
+      <rect y="137" width="340" height="24" fill="#eff5ff" opacity=".2"/>
+      <rect x="0" width="340" height="161" rx="18" fill="#f0f7fd"/>
+      <text x="23" y="54" font-size="18">选择目标奇波、世界等级和星结卡，</text>
+      <text x="23" y="84" font-size="18">比较单次与连续投掷的捕获概率。</text>
+      <path fill="#4778a0" d="m232 97 6 37 8-11 11 14 6-4-10-15 14-1Z"/>
+      <rect width="340" height="332" rx="18" fill="none" stroke="#41658a" stroke-width="2"/>
+      <text x="21" y="197" font-size="16" fill="#496783">工具网站　|　奇波</text>
+      <text x="21" y="233" font-size="23" font-weight="650">星结概率模拟</text>
+      <path d="M293 185h18v26l-9-6-9 6z" stroke="#375481" stroke-width="2" fill="none"/>
+      <path d="M21 254H318" stroke="#d8e0e7"/>
+      <text x="21" y="298" font-size="16" fill="#49617c">promilia.wiki</text>
+      <rect x="205" y="273" width="113" height="36" rx="9" fill="#dfedf6"/>
+      <text x="262" y="298" text-anchor="middle" font-size="16" fill="#28496e">打开工具 ↗</text>
+    </g>
+    <g transform="translate(745 111)">
+      <rect width="340" height="332" rx="18" fill="#fff" opacity=".87"/>
+      <rect width="340" height="161" rx="18" fill="url(#g2)"/>
+      <rect y="137" width="340" height="24" fill="#fff" opacity=".2"/>
+      <ellipse cx="170" cy="80" rx="156" ry="42" transform="rotate(-13 170 80)" fill="none" stroke="#fff" stroke-width="2"/>
+      <circle cx="170" cy="80" r="48" fill="#fffaf1" stroke="white" stroke-width="4"/>
+      <g transform="translate(138 48)">
+    <g stroke="#223958" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#f6bb7a" d="M8 50q9-12 22-6l10-13 16 19H8ZM16 41V7l17 4 9-3v19l-8 3-18-4"/>
+      <path fill="none" d="M16 8v39M7 54h50"/>
+      <path fill="#ffdc87" d="m29 13 2 4 5 2-5 2-2 4-2-4-5-2 5-2Z"/>
+    </g>
+  </g>
+      <text x="21" y="197" font-size="16" fill="#496783">攻略网站　|　新手</text>
+      <text x="21" y="233" font-size="23" font-weight="650">开荒流程与配队</text>
+      <path d="M293 185h18v26l-9-6-9 6z" stroke="#375481" stroke-width="2" fill="none"/>
+      <path d="M21 254H318" stroke="#d8e0e7"/>
+      <text x="21" y="298" font-size="16" fill="#49617c">taptap.cn</text>
+      <rect x="205" y="273" width="113" height="36" rx="9" fill="#dfedf6"/>
+      <text x="262" y="298" text-anchor="middle" font-size="16" fill="#28496e">查看攻略 ↗</text>
+    </g>
+  </g>
+</svg>
