@@ -3,6 +3,7 @@ import { createToolPage } from './tool_page.js';
 import { renderRecords } from './profile_views.js';
 import { createCommands } from './commands.js';
 import { createBackgrounds, showDialog } from './backgrounds.js';
+import { createUpdates } from './updates.js';
 
 const pages = {
   home: ['首页', '启程大厅'], news: ['新闻', '官方新闻'], shots: ['截图', '截图库'],
@@ -33,6 +34,8 @@ let newsCachedAt = 0;
 let newsRequest;
 let shotRequest;
 const backgrounds = createBackgrounds({api, el, button, iconButton});
+const updates = createUpdates({api, el, button, notify, errorText, dateTime, sizeText, readState, launch,
+  settingsSection, settingsFocus, gamePathFocus, confirmAction});
 const renderTools = createToolPage({api, icon, el, button, iconButton, notify, note, busy, loading, showDialog, closeOnBackdrop});
 
 function el(tag, className, text) {
@@ -224,6 +227,7 @@ async function readState(rescan = false) {
       }
       byId('service-error').hidden = true;
       updateChrome();
+      updates.sync(next);
       updateVisibleState?.();
     }
     return next;
@@ -311,6 +315,8 @@ function commandEntries() {
       run: () => settingsFocus('.appearance-option[aria-checked="true"]')},
     {id: 'game-path', label: '定位游戏目录', group: '常用操作', icon: 'locate', keywords: ['安装路径', 'ding wei you xi mu lu', 'lu jing', 'install'],
       run: () => gamePathFocus('gameDir')},
+    {id: 'game-updates', label: '游戏版本管理', group: '常用操作', icon: 'download',
+      keywords: ['检查更新', '预下载', 'ban ben', 'geng xin', 'yu xia zai'], run: updates.open},
     {id: 'backup', label: '数据与备份', group: '常用操作', icon: 'archive', keywords: ['导入', '导出', '迁移', 'shu ju yu bei fen', 'bei fen', 'backup'],
       run: () => settingsFocus('#export-backup')}
   ]);
@@ -421,6 +427,7 @@ function renderPage(focus = true) {
   document.body.dataset.page = currentPage;
   if (currentPage !== 'settings') pendingSettingsFocus = '';
   updateVisibleState = null;
+  updates.detach();
   const host = el('div', 'view view-' + currentPage);
   if (focus && previous !== currentPage) {
     const order = Object.keys(pages);
@@ -538,7 +545,11 @@ function launchSplit(play) {
     if (state?.game?.gameDir) busy(folder, () => api('folder.open', {target: 'game'}));
     else gamePathFocus('gameDir');
   });
-  const items = [official, folder];
+  const versions = button('游戏版本管理', 'download', '', () => {
+    closeMenu(true);
+    updates.open();
+  });
+  const items = [official, folder, versions];
   for (const item of items) {
     item.setAttribute('role', 'menuitem');
     item.tabIndex = -1;
@@ -691,22 +702,22 @@ function renderHome(host) {
   const status = el('div', 'game-status');
   const dot = el('span', 'status-light');
   const statusText = el('span');
-  const version = el('span', 'game-version');
-  status.append(dot, statusText, version);
-  titleGroup.append(wordmark, heroTitle, status);
   const actions = el('div', 'hero-actions');
   let starting = false;
   const play = button('启动游戏', 'play', 'hero-play', async () => {
     if (starting) return;
     if (state && !state.game?.gameExe) { gamePathFocus('gameDir'); return; }
     starting = true;
-    sync();
+    syncPlay();
     try { await launch('game', play); }
-    finally { starting = false; if (host.isConnected) sync(); }
+    finally { starting = false; if (host.isConnected) syncPlay(); }
   });
+  const {version, transfer} = updates.home(syncPlay);
+  status.append(dot, statusText, version);
+  titleGroup.append(wordmark, heroTitle, status);
   const lastSession = el('span', 'hero-last-session');
   lastSession.hidden = true;
-  actions.append(launchSplit(play), lastSession);
+  actions.append(launchSplit(play), transfer, lastSession);
   content.append(titleGroup, actions);
   const mediaNote = el('p', 'hero-media-note');
   mediaNote.dataset.backgroundNote = '';
@@ -725,13 +736,12 @@ function renderHome(host) {
   sessions.hidden = true;
   byId('home-stage').replaceChildren(hero);
   host.append(previews, sessions);
-  const sync = () => {
+  function syncPlay() {
     const game = state?.game;
-    statusText.textContent = !state ? '正在读取安装状态…' : state.running ? '游戏运行中' : game?.gameExe ? '游戏已就绪' : '尚未定位游戏';
-    dot.classList.toggle('ready', Boolean(game?.gameExe || state?.running));
-    version.hidden = !game?.version;
-    version.textContent = game?.version ? '版本 ' + game.version : '';
-    play.disabled = !state || Boolean(state.running);
+    const lock = updates.launchLock();
+    statusText.textContent = lock || (!state ? '正在读取安装状态…' : state.running ? '游戏运行中' : game?.gameExe ? '游戏已就绪' : '尚未定位游戏');
+    dot.classList.toggle('ready', !lock && Boolean(game?.gameExe || state?.running));
+    play.disabled = !state || Boolean(state.running || lock);
     const ready = Boolean(game?.gameExe);
     const actionIcon = ready || !state ? 'play' : 'locate';
     if (play.dataset.icon !== actionIcon) {
@@ -739,6 +749,8 @@ function renderHome(host) {
       play.dataset.icon = actionIcon;
     }
     play.lastElementChild.textContent = state?.running ? '游戏运行中' : starting ? '正在启动…' : ready || !state ? '启动游戏' : '定位游戏';
+  }
+  const sync = () => {
     const accountId = state?.activeAccount?.id;
     const previous = accountId && state.sessions?.find(row => row?.end && row.accountId === accountId && dateValue(row.start));
     lastSession.hidden = !previous || Boolean(state?.running);
@@ -1106,24 +1118,27 @@ function settingsSection(symbol, title, description) {
   return panel;
 }
 
-function confirmImport(fileName) {
+function confirmAction({heading, subject, detail, label, symbol}) {
   return new Promise(resolve => {
     const dialog = el('dialog', 'confirm-dialog');
-    dialog.setAttribute('aria-labelledby', 'restore-heading');
+    dialog.setAttribute('aria-labelledby', 'confirm-heading');
+    dialog.setAttribute('aria-describedby', 'confirm-subject confirm-detail');
     const head = el('div', 'confirm-head');
     const mark = el('span', 'feature-mark confirm-mark');
-    mark.append(icon('archive', 22));
-    const title = el('h2', '', '恢复这份备份？');
-    title.id = 'restore-heading';
+    mark.append(icon(symbol, 22));
+    const title = el('h2', '', heading);
+    title.id = 'confirm-heading';
     head.append(mark, title);
-    const file = el('p', 'confirm-file', fileName);
-    const detail = el('p', 'confirm-detail', '恢复后，当前设备的外观、背景、工具与收藏、目录、账号、旅途记录和游玩时长都会替换为备份中的内容。');
+    const file = el('p', 'confirm-file', subject);
+    file.id = 'confirm-subject';
+    const description = el('p', 'confirm-detail', detail);
+    description.id = 'confirm-detail';
     const actions = el('div', 'dialog-actions');
     const cancel = button('取消', null, 'btn btn-outline', () => dialog.close('cancel'));
-    const accept = button('确认恢复', 'upload', 'btn btn-primary', () => dialog.close('restore'));
+    const accept = button(label, symbol, 'btn btn-primary', () => dialog.close('accept'));
     actions.append(cancel, accept);
-    dialog.append(head, file, detail, actions);
-    dialog.addEventListener('close', () => { resolve(dialog.returnValue === 'restore'); dialog.remove(); }, { once: true });
+    dialog.append(head, file, description, actions);
+    dialog.addEventListener('close', () => { resolve(dialog.returnValue === 'accept'); dialog.remove(); }, { once: true });
     closeOnBackdrop(dialog);
     document.body.append(dialog);
     showDialog(dialog);
@@ -1150,7 +1165,7 @@ async function exportBackup() {
 }
 
 function installationPanel() {
-  const panel = settingsSection('locate', '安装检查', '检查游戏程序与本地资源。需要更新或修复时，可打开官方启动器。');
+  const panel = settingsSection('locate', '安装检查', '检查游戏程序与本地资源。需要修复时，可打开官方启动器。');
   const operations = el('div', 'backup-actions');
   const results = el('div', 'installation-results');
   results.setAttribute('aria-live', 'polite');
@@ -1403,7 +1418,8 @@ function renderSettings(host) {
       try { backup = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); }
       catch { throw new Error('无法读取 JSON 备份，请选择星原序曲导出的文件。'); }
       if (!backup || typeof backup !== 'object' || Array.isArray(backup)) throw new Error('备份内容无效，请选择完整的 JSON 备份。');
-      if (!await confirmImport(file.name)) return;
+      if (!await confirmAction({heading: '恢复这份备份？', subject: file.name, symbol: 'archive', label: '确认恢复',
+        detail: '恢复后，当前设备的外观、背景、工具与收藏、目录、账号、旅途记录和游玩时长都会替换为备份中的内容。'})) return;
       await api('backup.import', { backup });
       backgrounds.refresh();
       dirty.clear();
@@ -1425,7 +1441,7 @@ function renderSettings(host) {
   mediaNote.hidden = true;
   wallpaper.classList.add('wallpaper-settings');
   wallpaper.append(choose, mediaNote);
-  host.append(appearancePanel(), wallpaper, directories, installationPanel(), backups);
+  host.append(appearancePanel(), wallpaper, updates.panel(), directories, installationPanel(), backups);
   backgrounds.sync();
   applyAppearance({});
   const sync = () => {
@@ -1467,5 +1483,5 @@ document.addEventListener('visibilitychange', () => {
 });
 window.setInterval(() => {
   if (document.hidden || !state) return;
-  if ((state.running && currentPage === 'home') || Date.now() - lastStateCheck >= 120000) readState().catch(() => {});
+  if ((state.running && ['home', 'settings'].includes(currentPage)) || Date.now() - lastStateCheck >= 120000) readState().catch(() => {});
 }, 15000);

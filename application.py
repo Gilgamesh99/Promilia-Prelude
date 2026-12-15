@@ -10,6 +10,7 @@ from pathlib import Path
 
 from backgrounds import BackgroundLibrary
 import game
+from game_updates import GameUpdates
 import native
 import news
 import records
@@ -27,6 +28,7 @@ class Application:
         self.process = None
         self.discovery = None
         self.discovery_time = 0
+        self.updates = GameUpdates(self)
 
     def installation(self, settings, refresh=False):
         with self.lock:
@@ -77,6 +79,7 @@ class Application:
         with self.lock:
             if target == "game" and self.running():
                 raise ValueError("游戏已在运行。")
+            self.updates.guard()
             settings = self.store.settings()
             if target == "launcher":
                 game.launch(settings, target)
@@ -98,7 +101,10 @@ class Application:
     def save_settings(self, payload):
         values = path_preferences(payload)
         with self.lock:
-            merged = self.store.settings() | values
+            current = self.store.settings()
+            merged = current | values
+            if any(merged[k] != current[k] for k in ("gameDir", "launcherDir")):
+                self.updates.guard(changing=True)
             detected = game.discover(merged)
             for key, exe, label in (("gameDir", "gameExe", "游戏"), ("launcherDir", "launcherExe", "官方启动器")):
                 if values.get(key) and not detected.get(exe):
@@ -174,6 +180,8 @@ class Application:
             return toolbox.handle(self.store, action, payload)
         if action == "state":
             return self.state(bool(payload.get("refresh")))
+        if action.startswith("updates."):
+            return self.updates.handle(action.removeprefix("updates."), payload)
         if action == "backgrounds.cache":
             rows = self.background_catalog()
             identifier = payload.get("id")
@@ -226,6 +234,7 @@ class Application:
             with self.lock:
                 if self.running():
                     raise ValueError("请先退出正在计时的游戏，然后恢复备份。")
+                self.updates.guard(changing=True)
                 self.store.restore(payload.get("backup"))
                 self.discovery = None
             return {"restored": True}

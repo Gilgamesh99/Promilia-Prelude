@@ -110,6 +110,7 @@ def main():
             except KeyboardInterrupt:
                 pass
             finally:
+                app.updates.close()
                 port_file.unlink(missing_ok=True)
 
 

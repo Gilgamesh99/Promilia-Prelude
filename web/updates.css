@@ -1,0 +1,65 @@
+/* Keep the installed version in the existing status line, even when no download is offered. */
+.hero .game-version {
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0;
+  margin-block: -4px; padding: 4px 3px 4px 9px; border: 0; border-inline-start: 1px solid var(--line-strong);
+  border-color: color-mix(in srgb, currentColor 48%, transparent); background: none; text-shadow: inherit;
+}
+.hero .game-version span { overflow-wrap: anywhere; }
+.hero .game-version:is(:focus-visible, :hover) span { text-decoration: underline; text-underline-offset: 3px; }
+.hero .game-version:focus-visible { outline-color: currentColor; }
+
+.hero-transfer {
+  position: relative; display: flex; align-items: stretch; min-width: 0; max-width: 100%;
+  border-radius: 24px; border: 1px solid var(--line); color: var(--ink); background: var(--toolbar-material);
+  box-shadow: inset 0 1px var(--edge-light), 0 1px 5px var(--shadow);
+  -webkit-backdrop-filter: var(--control-frost); backdrop-filter: var(--control-frost);
+}
+.hero-transfer button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 9px 14px; min-height: 44px;
+  border: 0; border-radius: inherit; background: transparent; font-size: 13px; font-weight: 610;
+}
+.transfer-info { position: relative; display: flex; min-width: 0; border-radius: inherit; }
+.hero-transfer .transfer-detail { min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.hero-transfer .transfer-action { flex: none; padding-inline: 13px 15px; background: var(--accent); color: var(--on-accent); }
+.hero-transfer .transfer-action:enabled:hover { background: var(--accent-hover); }
+.hero-transfer .transfer-action:disabled { opacity: .65; }
+.hero-transfer .transfer-detail:hover { color: var(--accent); background: var(--panel); }
+.hero-transfer button:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+
+.updates-body { display: grid; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.update-versions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 4px; }
+.update-versions > div + div { border-inline-start: 1px solid var(--line); padding-inline-start: clamp(12px, 2vw, 26px); }
+.update-versions > div:not(:last-child) { padding-inline-end: 8px; }
+.update-versions dt, .update-summary span, .update-hint, .update-stats { color: var(--muted); }
+.update-versions dd { margin: 3px 0 0; font-size: clamp(14px, 1.25vw, 18px); font-weight: 610; }
+.update-summary, .update-stats { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 16px; }
+.update-summary strong { color: var(--accent); font-size: 14px; }
+.update-stats, .update-summary span { font-size: 12px; }
+.update-stats span:empty, .update-stats:not(:has(span:not(:empty))), .update-hint:empty { display: none; }
+.updates-body .notice { overflow-wrap: anywhere; }
+#game-updates { scroll-margin-block: 20px; }
+
+.update-meter {
+  display: block; width: 100%; height: 6px; appearance: none; border: none; border-radius: 10px;
+  overflow: hidden; accent-color: var(--accent); background: var(--line);
+}
+.update-meter::-webkit-progress-bar { background: transparent; }
+.update-meter::-webkit-progress-value { background: var(--accent); border-radius: inherit; }
+.update-meter::-moz-progress-bar { background: var(--accent); border-radius: inherit; }
+.hero-transfer .update-meter { position: absolute; inset: auto 17px 5px; width: calc(100% - 34px); height: 3px; pointer-events: none; }
+.update-meter:indeterminate { background: repeating-linear-gradient(125deg, var(--line) 0 6px, var(--accent) 6px 9px); }
+@media (max-width: 410px) {
+  .hero-transfer button { padding-inline: 11px; gap: 3px; font-size: 12px; }
+  .hero-transfer .transfer-action { padding-inline: 10px 12px; }
+}
+@container workspace (max-width: 410px) {
+  .update-versions { grid-template-columns: 1fr; gap: 6px; }
+  .update-versions > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .update-versions > div + div, .update-versions > div:not(:last-child) { padding-inline: 0; border: none; }
+  .update-versions dt { flex: none; }
+  .update-versions dd { margin: 0; text-align: end; }
+}
+@media (forced-colors: active) {
+  .hero-transfer { background: Canvas; box-shadow: none; }
+  .update-meter { appearance: auto; }
+}

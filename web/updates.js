@@ -1,0 +1,287 @@
+import { icon } from './icons.js';
+
+const interval = 30 * 60 * 1000;
+const writing = ['verifying', 'installing', 'recovering'];
+const phases = {
+  checking: '正在检查版本', planning: '正在计算下载量', downloading: '正在下载', verifying: '正在校验文件',
+  pausing: '正在暂停', paused: '下载已暂停', ready: '下载已完成', installing: '正在安装更新',
+  installed: '更新已安装', recovery: '安装意外中断', recovering: '正在恢复游戏文件', clearing: '正在清理下载'
+};
+
+export function createUpdates({api, el, button, notify, errorText, dateTime, sizeText, readState, launch,
+  settingsSection, settingsFocus, gamePathFocus, confirmAction}) {
+  let state, data = {}, problem = '', pending, timer, render;
+  let lastCheck = 0, rescan = false, confirming = false;
+  const open = () => settingsFocus('#game-updates');
+  const launchLock = () => pending?.action === 'install' ? phases.installing :
+    (writing.includes(data.phase) || data.phase === 'recovery') ? phases[data.phase] : '';
+  const bytes = n => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : sizeText(n);
+  const progress = () => data.total > 0 ? Math.min(100, Math.floor(100 * data.done / data.total)) + '%' : '';
+
+  function checkIfDue() {
+    if (pending || confirming || data.busy || data.phase === 'recovery' || !state?.game?.gameExe) return;
+    if (Date.now() - lastCheck >= interval) request('check');
+  }
+
+  // Keep one request chain across routes. A user action can supersede a read-only poll.
+  async function request(action, payload = {}, pathChanged = false) {
+    if (pending && pending.action !== 'status') return;
+    clearTimeout(timer);
+    const job = pending = {action};
+    if (action === 'check') lastCheck = Date.now();
+    if (action !== 'status') render?.();
+    try {
+      const next = await api('updates.' + action, payload);
+      if (pending !== job) return;
+      data = next;
+      problem = '';
+      if (data.checkedAt && !pathChanged) lastCheck = Math.max(lastCheck, Math.min(data.checkedAt, Date.now()));
+      if (action === 'install' || action === 'recover' || writing.includes(data.phase)) rescan = true;
+      if (rescan && !data.busy) {
+        rescan = false;
+        readState(true).catch(() => {});
+      }
+    } catch (error) {
+      if (pending !== job) return;
+      problem = errorText(error);
+      if (action !== 'status' && action !== 'check') notify(problem, 'error');
+    } finally {
+      if (pending === job) {
+        pending = null;
+        render?.();
+        if (data.busy) timer = setTimeout(() => request('status'), problem ? 4000 : 800);
+        else if (action === 'status' && !problem) checkIfDue();
+      }
+    }
+  }
+
+  function sync(next) {
+    const first = !state;
+    const changed = ['gameDir', 'launcherDir'].some(key => next.game?.[key] !== state?.game?.[key]);
+    const refresh = next.running !== state?.running || next.game?.version !== state?.game?.version;
+    state = next;
+    if (first || changed) {
+      pending = null;
+      data = {};
+      lastCheck = 0;
+      rescan = false;
+      problem = '';
+      request('status', {}, !first);
+    } else if (refresh && !pending) request('status');
+    else checkIfDue();
+    render?.();
+  }
+  window.addEventListener('focus', checkIfDue);
+
+  function primary() {
+    if (!state) return;
+    if (data.phase === 'recovery') return ['recover', '恢复游戏文件', 'refresh'];
+    if (data.canPause) return ['pause', '暂停', 'pause'];
+    if (data.busy) return;
+    if (!state.game?.gameExe) return ['gameDir', '定位游戏', 'locate'];
+    if (!state.game.launcherExe) return ['launcherDir', '定位官方启动器', 'locate'];
+    if (!data.target || !['update', 'preload'].includes(data.kind)) return;
+    if (data.kind === 'update' && data.canInstall) return ['install', '安装更新', 'check'];
+    if (data.canStart) {
+      if (data.phase === 'paused') return ['start', '继续下载', 'play'];
+      if (data.phase === 'error') return ['start', '重试下载', 'refresh'];
+      return ['start', data.kind === 'preload' ? '预下载' : '下载更新', 'download'];
+    }
+  }
+
+  function disabled(action) {
+    return Boolean((pending && pending.action !== 'status') || confirming ||
+      (state?.running && ['install', 'recover'].includes(action)));
+  }
+
+  async function run(action) {
+    if (!action || disabled(action)) return;
+    if (action === 'gameDir' || action === 'launcherDir') return gamePathFocus(action);
+    const {target, kind} = data;
+    if (action === 'start') return request('start', {kind, version: target});
+    if (action === 'pause') return request('pause');
+    const prompts = {
+      install: {heading: '安装正式版更新？', subject: '正式版 ' + target, label: '确认安装', symbol: 'download',
+        detail: '请先关闭游戏和官方启动器。安装会替换游戏文件，完成前请勿退出星原序曲。'},
+      clear: {heading: '清除已下载的文件？', subject: '下载缓存 ' + bytes(data.cached), label: '确认清除', symbol: 'archive',
+        detail: '未安装的文件会被删除，下次更新需要重新下载。已安装的游戏不受影响。'},
+      recover: {heading: '恢复中断前的游戏文件？', subject: '上次安装未完成', label: '确认恢复', symbol: 'refresh',
+        detail: '请先关闭游戏和官方启动器。恢复完成前请勿退出星原序曲。'}
+    };
+    const directory = state.game?.gameDir;
+    confirming = true;
+    try { if (!await confirmAction(prompts[action])) return; }
+    finally { confirming = false; render?.(); }
+    if (directory !== state.game?.gameDir || target !== data.target || disabled(action) ||
+        (action === 'clear' ? !data.canClear : primary()?.[0] !== action)) {
+      notify('游戏状态已变化，请重新确认。', 'info');
+      return;
+    }
+    return request(action, action === 'install' ? {version: target} : {});
+  }
+
+  function actionButton(className) {
+    const control = button(null, null, className, () => run(control.dataset.action));
+    const paint = spec => {
+      control.hidden = !spec;
+      if (!spec) return;
+      const [action, label, symbol] = spec;
+      if (control.dataset.action !== action || control.textContent !== label) {
+        control.dataset.action = action;
+        control.replaceChildren(icon(symbol, 16), el('span', '', label));
+      }
+      control.disabled = disabled(action);
+    };
+    return {control, paint};
+  }
+
+  function meter() {
+    const bar = el('progress', 'update-meter');
+    bar.setAttribute('aria-label', '游戏更新进度');
+    const paint = () => {
+      bar.hidden = !['planning', 'downloading', 'verifying', 'pausing', 'paused', 'installing', 'recovering'].includes(data.phase);
+      if (!bar.hidden && data.total > 0) {
+        bar.max = data.total;
+        bar.value = data.done;
+      } else bar.removeAttribute('value');
+    };
+    return {bar, paint};
+  }
+
+  function home(syncPlay) {
+    const version = button('版本管理', null, 'game-version', open);
+    const label = version.firstElementChild;
+    version.append(icon('chevron', 13));
+    version.title = '游戏版本管理';
+    const transfer = el('div', 'hero-transfer');
+    const detail = button(null, null, 'transfer-detail', open);
+    const summary = el('span');
+    const action = actionButton('transfer-action');
+    const line = meter();
+    const detailGroup = el('div', 'transfer-info');
+    const status = el('span', 'sr-only');
+    status.setAttribute('role', 'status');
+    detail.title = '查看版本管理';
+    detail.append(summary, icon('chevron', 14));
+    detailGroup.append(detail, line.bar);
+    transfer.append(detailGroup, action.control, status);
+    render = () => {
+      syncPlay();
+      const current = data.current || state?.game?.version;
+      const issue = problem || data.error;
+      label.textContent = current ? '版本 ' + current : '版本管理';
+      if (issue && !data.target && state?.game?.gameExe) label.textContent += ' · 检查失败';
+      version.setAttribute('aria-label', current ? label.textContent + '，游戏版本管理' : '游戏版本管理');
+      const spec = primary();
+      transfer.hidden = !launchLock() && (!data.target || !state?.game?.gameExe || !state.game.launcherExe);
+      if (transfer.hidden) return;
+      const preload = data.kind === 'preload';
+      const name = preload ? '预下载' : '正式版';
+      const caption = phases[data.phase];
+      let text = name;
+      if (data.phase === 'ready') text = preload ? '已预下载' : '已下载';
+      else if (data.phase === 'paused') text = '已暂停';
+      else if (data.phase === 'error') text = '更新异常';
+      else if (caption && data.phase !== 'downloading') text = caption;
+      else if (preload && spec?.[0] === 'start') text = '新版本';
+      else if (!preload && data.phase === 'downloading') text = '下载中';
+      line.paint();
+      const captionText = [text, data.target].filter(Boolean).join(' ');
+      if (status.textContent !== captionText) status.textContent = captionText;
+      summary.textContent = !line.bar.hidden && progress() ? captionText + ' · ' + progress() : captionText;
+      detail.setAttribute('aria-label', summary.textContent + '，查看版本管理');
+      action.paint(spec);
+    };
+    render();
+    return {version, transfer};
+  }
+
+  function statusText() {
+    if (!state) return '正在读取安装状态…';
+    if (launchLock()) return launchLock();
+    if (!state.game?.gameExe) return '尚未定位游戏';
+    if (!state.game.launcherExe) return '尚未定位官方启动器';
+    if (problem || data.phase === 'error' || data.error) return '更新遇到问题';
+    if (data.phase === 'ready' && data.kind === 'preload') return '预下载已完成';
+    if (phases[data.phase]) return phases[data.phase];
+    if (data.target) return data.kind === 'preload' ? '新版本可预下载' : '有正式版更新';
+    return data.checkedAt && data.released ? '已是最新版本' : '尚未检查版本';
+  }
+
+  function hint() {
+    if (writing.includes(data.phase)) return '完成前请勿启动游戏或退出星原序曲。';
+    if (data.phase === 'recovery') return '请先关闭游戏和官方启动器，再恢复上次安装前的文件。';
+    if (!state?.game?.gameExe) return '请选择游戏安装目录，保存后会自动检查版本。';
+    if (!state.game.launcherExe) return '检查更新需要官方启动器组件。请定位官方启动器目录并保存。';
+    if (data.kind === 'preload') return '预下载期间可以正常游玩。正式版发布后，再确认安装。';
+    if (data.canInstall || data.phase === 'ready') return '请先关闭游戏和官方启动器，再确认安装更新。';
+    if (data.target) return '下载期间可以正常游玩。文件校验完成后，需另行确认安装。';
+    if (problem || data.error) return '可稍后重新检查，或使用官方启动器。';
+    return '';
+  }
+
+  function panel() {
+    const section = settingsSection('download', '游戏版本管理', '检查正式版更新和预下载。自动检查只获取版本信息。');
+    section.id = 'game-updates';
+    section.tabIndex = -1;
+    section.setAttribute('aria-label', '游戏版本管理');
+    const body = el('div', 'updates-body');
+    const versions = el('dl', 'update-versions');
+    const values = ['已安装', '正式版', '预下载版'].map(title => {
+      const entry = el('div');
+      const value = el('dd');
+      entry.append(el('dt', '', title), value);
+      versions.append(entry);
+      return value;
+    });
+    const row = el('div', 'update-summary');
+    const label = el('strong');
+    label.setAttribute('role', 'status');
+    const checked = el('span');
+    row.append(label, checked);
+    const line = meter();
+    const details = el('div', 'update-stats');
+    const amount = el('span'), speed = el('span'), cached = el('span'), space = el('span');
+    details.append(amount, speed, cached, space);
+    const info = el('p', 'update-hint');
+    const issue = el('p', 'notice notice-error');
+    issue.setAttribute('role', 'alert');
+    const controls = el('div', 'backup-actions');
+    const action = actionButton('btn btn-primary');
+    const check = button('检查更新', 'refresh', 'btn btn-outline', () => request('check'));
+    const clear = button('清除下载缓存', null, 'btn btn-soft', () => run('clear'));
+    const official = button('官方启动器', 'external', 'btn btn-soft', () => launch('launcher', official));
+    controls.append(action.control, check, clear, official);
+    body.append(versions, row, line.bar, details, info, issue, controls);
+    section.append(body);
+    render = () => {
+      const game = state?.game;
+      const error = problem || data.error;
+      const unknown = error ? '暂不可用' : '待检查';
+      values[0].textContent = data.current || game?.version || (game?.gameExe ? '版本未知' : '未定位');
+      values[1].textContent = data.released || unknown;
+      values[2].textContent = data.preload || (data.checkedAt && !error ? '暂未开放' : unknown);
+      const message = statusText();
+      if (label.textContent !== message) label.textContent = message;
+      checked.textContent = data.checkedAt ? '上次检查 ' + dateTime(data.checkedAt) : '';
+      line.paint();
+      amount.textContent = !line.bar.hidden && data.total > 0 ? `${progress()} · ${bytes(data.done)} / ${bytes(data.total)}` : '';
+      speed.textContent = data.phase === 'downloading' ? bytes(data.speed) + '/s' : '';
+      cached.textContent = data.cached || data.canClear ? '已缓存 ' + bytes(data.cached) : '';
+      space.textContent = game?.gameExe && data.free >= 0 ? '可用空间 ' + bytes(data.free) : '';
+      info.textContent = hint();
+      issue.hidden = !error;
+      if (error && issue.textContent !== error) issue.textContent = error;
+      action.paint(primary());
+      check.hidden = !game?.gameExe || !game.launcherExe || Boolean(launchLock());
+      check.disabled = Boolean(data.busy || disabled('check'));
+      clear.hidden = !data.canClear || Boolean(launchLock());
+      clear.disabled = disabled('clear');
+      official.hidden = !game?.launcherExe || Boolean(launchLock()) || Boolean(game?.gameExe && !error);
+    };
+    render();
+    return section;
+  }
+
+  return {sync, open, home, panel, launchLock, detach: () => { render = null; }};
+}
