@@ -7,8 +7,9 @@ import json
 import re
 import sqlite3
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import closing
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -78,6 +79,14 @@ def initialize(db: sqlite3.Connection) -> None:
                     raise
     for kind in KINDS:
         db.execute(f"CREATE INDEX IF NOT EXISTS {kind}_history ON {kind}(account_id, {SORT[kind]} DESC)")
+    # Each call opens its own connection, so PRAGMA data_version cannot identify a
+    # shared snapshot. A token changes atomically with edits, cascades and restores.
+    db.execute("CREATE TABLE IF NOT EXISTS observation_revision AS SELECT randomblob(16) AS token")
+    for operation in ("INSERT", "UPDATE", "DELETE"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS observations_after_{operation}
+            AFTER {operation} ON observations BEGIN
+                UPDATE observation_revision SET token = randomblob(16);
+            END""")
 
 
 def _mapping(value, label):
@@ -203,13 +212,9 @@ def _source_id(source):
 
 
 def _from_public(source):
-    stamp = source.get("gacha_time_raw", 0)
-    moment = ""
-    if stamp:
-        try:
-            moment = (datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=stamp)).astimezone(BEIJING).replace(tzinfo=None).isoformat()
-        except (ValueError, OverflowError):
-            pass  # Preserve the original even when it cannot be placed on the calendar.
+    from observation_analysis import public_time
+
+    moment = public_time(source.get("gacha_time_raw", 0))
     return {"pool": f"观测池 #{source['pool_id']}", "time": moment,
             "item": f"物品 #{source['item_id']}" if "item_id" in source else "物品待核",
             "rarity": None, "count": None, "note": "", "source": source}
@@ -282,14 +287,25 @@ def _ensure_active(db, preferred=None):
             _select(db, preferred or row[0])
 
 
+_ACCOUNT_SUMMARY = "SELECT id, name, region, uid, note, " + ", ".join(
+    f"(SELECT count(*) FROM {kind} WHERE account_id = accounts.id) AS {kind}" for kind in KINDS
+) + " FROM accounts"
+
+
+def _summary(row):
+    account = dict(row)
+    account["counts"] = {kind: account.pop(kind) for kind in KINDS}
+    return account
+
+
+def active_account(db):
+    """Read only the selected profile, including its counts, in the caller's snapshot."""
+    row = db.execute(_ACCOUNT_SUMMARY + " WHERE id = (SELECT account_id FROM records_selection WHERE slot = 1)").fetchone()
+    return _summary(row) if row else None
+
+
 def _account_list(db):
-    accounts = [dict(r) for r in db.execute("SELECT id, name, region, uid, note FROM accounts ORDER BY rowid")]
-    counts = {a["id"]: dict.fromkeys(KINDS, 0) for a in accounts}
-    for kind in KINDS:
-        for owner, n in db.execute(f"SELECT account_id, count(*) FROM {kind} GROUP BY account_id"):
-            counts[owner][kind] = n
-    for account in accounts:
-        account["counts"] = counts[account["id"]]
+    accounts = [_summary(row) for row in db.execute(_ACCOUNT_SUMMARY + " ORDER BY rowid")]
     return {"accounts": accounts, "activeId": _active(db)}
 
 
@@ -363,9 +379,16 @@ def _record_id(kind, raw, fields):
     return _id(raw["id"]) if "id" in raw else _stable_id(kind, fields)
 
 
-def _insert_record(db, kind, owner, raw, *, strict=False, duplicate_ok=True):
-    fields = _record(kind, raw)
-    record_id = _record_id(kind, raw, fields)
+def _insert_record(db, kind, owner, raw, *, strict=False, duplicate_ok=True, public=False):
+    if public:
+        # _public_source has validated all raw values. Only an arbitrary-length
+        # decimal item ID can make a generated display field exceed its limit.
+        fields = _from_public(_public_source(raw))
+        _text(fields["item"], "观测物品", required=True)
+        record_id = _source_id(fields["source"])
+    else:
+        fields = _record(kind, raw)
+        record_id = _record_id(kind, raw, fields)
     source = fields.get("source") if kind == "observations" else None
     existing = _get_record(db, kind, owner, record_id)
     if existing:
@@ -419,43 +442,37 @@ def _draw_totals(pools):
 
 
 def _observation_stats(rows):
-    from observation_analysis import analyze_observations
+    from observation_analysis import analyze_enriched
 
-    analysis = analyze_observations(rows)
     latest = max((row["time"][:10] for row in rows if row["time"]), default=None)
     anchor = date.fromisoformat(latest) if latest else datetime.now(BEIJING).date()
     start = date.fromordinal(max(1, anchor.toordinal() - 6))
     dates = [(start + timedelta(days=i)).isoformat() for i in range((anchor - start).days + 1)]
-    daily = {day: [] for day in dates}
-    explicit = dict.fromkeys(dates, 0)
-    batches = defaultdict(list)
-    rarities = Counter()
-    for row in rows:
-        source = row["source"]
-        # One reward file batch can contain both dated and undated reward rows.
-        key = (source["pool_id"], source["record_id"]) if source else row["id"]
-        batches[key].append(row)
-        rarities[str(row["rarity"]) if row["rarity"] is not None else "unknown"] += 1
+    daily = {day: {"date": day, "count": 0, "unknown": 0, "drawsMin": 0, "drawsMax": 0} for day in dates}
     confirmed = undated = 0
-    for batch in batches.values():
+
+    def add_batch(batch, low, high):
+        nonlocal confirmed, undated
         annotated = {row["count"] for row in batch if row["count"] is not None}
         explicit_count = annotated.pop() if len(annotated) == 1 else 0
         confirmed += explicit_count
+        # Dated and undated rewards can belong to a single batch.
         days = {row["time"][:10] for row in batch if row["time"]}
         if len(days) != 1:
             undated += 1
-            continue
-        day = days.pop()
-        if day in daily:
-            daily[day].extend(batch)
-            explicit[day] += explicit_count
-    trend = []
-    for day, entries in daily.items():
-        pools = analyze_observations(entries)["pools"] if entries else []
-        trend.append({"date": day, "count": explicit[day], "unknown": sum(r["count"] is None for r in entries),
-                      **_draw_totals(pools)})
+            return
+        point = daily.get(days.pop())
+        if point is not None:
+            point["count"] += explicit_count
+            point["unknown"] += sum(row["count"] is None for row in batch)
+            point["drawsMin"] += low
+            if point["drawsMax"] is not None:
+                point["drawsMax"] = None if high is None else point["drawsMax"] + high
+
+    analysis = analyze_enriched(rows, on_batch=add_batch)
+    rarities = Counter(str(row["rarity"]) if row["rarity"] is not None else "unknown" for row in rows)
     return {"total": len(rows), "pools": sorted({row["pool"] for row in rows}), "rarities": dict(rarities),
-            "latest": latest, "trend": trend, "undatedBatches": undated, "analysis": analysis,
+            "latest": latest, "trend": list(daily.values()), "undatedBatches": undated, "analysis": analysis,
             "confirmed": confirmed, "unknown": sum(r["count"] is None for r in rows), **_draw_totals(analysis["pools"])}
 
 
@@ -466,22 +483,70 @@ def _page_window(params, total):
     return page, pages, size
 
 
+# Keep one bounded search index and summary, never the full source documents.
+_MAX_INDEX_ROWS = 50_000
+_MAX_INDEX_CHARS = 2_000_000
+_MAX_INDEX_POOLS = 512
+_observation_cache = None
+
+
+def _observation_index(rows):
+    if len(rows) > _MAX_INDEX_ROWS:
+        return None
+    index = []
+    remaining = _MAX_INDEX_CHARS
+    for row in rows:
+        # NUL is excluded from both record fields and queries by _text.
+        search = "\0".join(row[k] for k in SEARCH_FIELDS["observations"]).casefold()
+        remaining -= len(row["id"]) + len(row["pool"]) + len(search)
+        if remaining < 0:
+            return None
+        index.append((row["id"], row["pool"], search))
+    return index
+
+
 def _list_observations(db, owner, params, query):
     from observation_analysis import enrich_observation
 
-    cursor = db.execute(f"SELECT {_columns('observations')} FROM observations WHERE account_id = ? "
-                        "ORDER BY time DESC, rowid DESC", (owner,))
-    rows = [enrich_observation(_public_row(row)) for row in cursor]
-    stats = _observation_stats(rows)
+    global _observation_cache
     pool = _text(params.get("pool"), "观测池")
     query = query.casefold()
-    if pool:
-        rows = [row for row in rows if row["pool"] == pool]
-    if query:
-        rows = [row for row in rows if any(query in row[k].casefold() for k in SEARCH_FIELDS["observations"])]
-    total = len(rows)
-    page, pages, size = _page_window(params, total)
-    return {"records": rows[(page - 1) * size:page * size], "page": page, "pages": pages, "total": total, "stats": stats}
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    revision = db.execute("SELECT token FROM observation_revision").fetchone()
+    key = (path, owner, revision[0], datetime.now(BEIJING).date()) if revision else None
+    # Capture a single reference: another reader can publish a newer snapshot.
+    cached = _observation_cache
+    sql = f"SELECT {_columns('observations')} FROM observations WHERE account_id = ?"
+    order = " ORDER BY time DESC, rowid DESC"
+    if cached is not None and cached[0] == key:
+        stats, index = deepcopy(cached[1]), cached[2]
+        if pool or query:
+            index = [entry for entry in index if (not pool or entry[1] == pool) and query in entry[2]]
+        total = len(index)
+        page, pages, size = _page_window(params, total)
+        ids = [entry[0] for entry in index[(page - 1) * size:page * size]]
+        rows = []
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            # ORDER BY here can make SQLite walk the entire history index.
+            cursor = db.execute(sql + f" AND id IN ({marks})", (owner, *ids))
+            found = {row["id"]: row for row in cursor}
+            rows = [enrich_observation(_public_row(found[rid])) for rid in ids]
+    else:
+        rows = [enrich_observation(_public_row(row)) for row in db.execute(sql + order, (owner,))]
+        stats = _observation_stats(rows)
+        if key is not None and len(stats["analysis"]["pools"]) <= _MAX_INDEX_POOLS:
+            index = _observation_index(rows)
+            if index is not None:
+                _observation_cache = (key, deepcopy(stats), index)
+        if pool:
+            rows = [row for row in rows if row["pool"] == pool]
+        if query:
+            rows = [row for row in rows if any(query in row[k].casefold() for k in SEARCH_FIELDS["observations"])]
+        total = len(rows)
+        page, pages, size = _page_window(params, total)
+        rows = rows[(page - 1) * size:page * size]
+    return {"records": rows, "page": page, "pages": pages, "total": total, "stats": stats}
 
 
 def _list_records(db, kind, owner, params):
@@ -494,32 +559,41 @@ def _list_records(db, kind, owner, params):
         conditions.append("(" + " OR ".join(f"instr(lower({col}), lower(?)) > 0" for col in SEARCH_FIELDS[kind]) + ")")
         values.extend([query] * len(SEARCH_FIELDS[kind]))
     where = " AND ".join(conditions)
-    total = db.execute(f"SELECT count(*) FROM {kind} WHERE {where}", values).fetchone()[0]
-    page, pages, size = _page_window(params, total)
-    rows = db.execute(f"SELECT {_columns(kind)} FROM {kind} WHERE {where} ORDER BY {SORT[kind]} DESC, "
-                      "rowid DESC LIMIT ? OFFSET ?", (*values, size, (page - 1) * size))
     if kind == "events":
         counts = dict(db.execute("SELECT status, count(*) FROM events WHERE account_id = ? GROUP BY status", (owner,)))
         stats = {"total": sum(counts.values()), "statuses": counts}
     else:
         stats = dict(db.execute("""SELECT count(*) AS total, count(DISTINCT period) AS periods,
             max(stars) AS bestStars, max(score) AS bestScore FROM dust WHERE account_id = ?""", (owner,)).fetchone())
+    total = stats["total"] if not query else db.execute(f"SELECT count(*) FROM {kind} WHERE {where}", values).fetchone()[0]
+    page, pages, size = _page_window(params, total)
+    rows = db.execute(f"SELECT {_columns(kind)} FROM {kind} WHERE {where} ORDER BY {SORT[kind]} DESC, "
+                      "rowid DESC LIMIT ? OFFSET ?", (*values, size, (page - 1) * size))
     return {"records": [_public_row(row) for row in rows], "page": page, "pages": pages, "total": total, "stats": stats}
 
 
 def _rows(db, kind, owner):
-    cursor = db.execute(f"SELECT {_columns(kind)} FROM {kind} WHERE account_id = ? ORDER BY rowid", (owner,))
+    # Sort only the row numbers, not all notes and reward JSON, for large exports.
+    cursor = db.execute(f"SELECT {_columns(kind)} FROM {kind} WHERE rowid IN "
+                        f"(SELECT rowid FROM {kind} WHERE account_id = ?) ORDER BY rowid", (owner,))
     return [_public_row(row) for row in cursor]
 
 
 def export_archive(db: sqlite3.Connection) -> dict:
     """Read all profiles and records in the caller's snapshot."""
-    accounts = []
+    accounts = {}
     for row in db.execute("SELECT id, name, region, uid, note FROM accounts ORDER BY rowid"):
         account = dict(row)
-        account["records"] = {kind: _rows(db, kind, account["id"]) for kind in KINDS}
-        accounts.append(account)
-    return {"format": ACCOUNT_FORMAT, "version": 1, "activeId": _active(db), "accounts": accounts}
+        account["records"] = {kind: [] for kind in KINDS}
+        accounts[account["id"]] = account
+    # Walking each table once preserves insertion order without a per-owner sort.
+    for kind in KINDS:
+        for row in db.execute(f"SELECT account_id, {_columns(kind)} FROM {kind} ORDER BY rowid"):
+            if row["account_id"] in accounts:
+                record = _public_row(row)
+                owner = record.pop("account_id")
+                accounts[owner]["records"][kind].append(record)
+    return {"format": ACCOUNT_FORMAT, "version": 1, "activeId": _active(db), "accounts": list(accounts.values())}
 
 
 def _header(doc, format_name):
@@ -556,11 +630,9 @@ def _batch(db, kind, owner, rows, *, public=False, strict=False):
     inserted = skipped = 0
     for index, raw in enumerate(rows, 1):
         try:
-            if public:
-                raw = _from_public(_public_source(raw))
             if strict:
                 _id(_mapping(raw, "记录").get("id"))
-            _, added = _insert_record(db, kind, owner, raw, strict=strict)
+            _, added = _insert_record(db, kind, owner, raw, strict=strict, public=public)
         except ValueError as error:
             raise ValueError(f"第 {index} 条记录：{error}") from None
         inserted += int(added)
@@ -690,7 +762,7 @@ def _records_action(db, action, payload):
     kind = payload.get("kind")
     if kind not in KINDS:
         raise ValueError("请选择观测、活动或日渡尘影记录。")
-    owner = payload.get("accountId", _active(db))
+    owner = payload["accountId"] if "accountId" in payload else _active(db)
     if owner is None:
         raise ValueError("请先创建账号档案。")
     account = _read_account(db, owner)

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import game
@@ -39,9 +40,16 @@ class Release:
     servers: tuple[str, ...]
     exclusions: tuple[str, ...] = ()
 
+    @cached_property
+    def _rules(self):
+        return frozenset(self.exclusions), tuple(p for p in self.exclusions if p.endswith("/"))
+
     def excludes(self, name):
+        if not self.exclusions:
+            return False
         path = name.casefold()
-        return any(path == prefix or prefix.endswith("/") and path.startswith(prefix) for prefix in self.exclusions)
+        paths, folders = self._rules
+        return path in paths or path.startswith(folders)
 
 
 def version_key(value: str) -> tuple[int, ...]:

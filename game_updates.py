@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -18,6 +17,7 @@ import game
 import game_install
 import game_manifest as manifest
 import game_transfer as transfer
+from atomic_io import atomic_writer
 
 _WORK = ".prelude-update"
 _BLOB = re.compile(r"[a-f0-9]{32}(?:\.part)?")
@@ -100,19 +100,27 @@ def _changed_files(root, build, current, release, index, checkpoint):
     except (ValueError, OSError):
         # A missing old inventory costs a local scan, never a full redownload or blind deletion.
         old = {}
-    changes, parents = [], set()
+    changes, parents = [], {}
     for key, item in new.items():
         checkpoint()
         if release.excludes(item.name):
             continue
-        path = root / item.name
-        if path.parent not in parents:
-            if not game._dir(path.parent):
-                if path.parent.exists():
-                    raise ValueError("游戏目录包含不可用于更新的链接。")
-                changes.append(item)
-                continue
-            parents.add(path.parent)
+        # Missing folders can contain thousands of new files. This snapshot is
+        # only for planning. The installer checks every target again before writing.
+        folder, _, leaf = item.name.rpartition("/")
+        if folder not in parents:
+            parent = root / folder
+            if game._dir(parent):
+                parents[folder] = parent
+            elif parent.exists():
+                raise ValueError("游戏目录包含不可用于更新的链接。")
+            else:
+                parents[folder] = None
+        parent = parents[folder]
+        if parent is None:
+            changes.append(item)
+            continue
+        path = parent / leaf
         info = transfer.regular(path)
         previous = old.get(key)
         if info and info.st_size == item.size:
@@ -337,9 +345,8 @@ class GameUpdates:
             return
         record = {"base": self.current, "version": self.target.version, "index": self.target.index.md5,
                   "done": self.done, "total": self.total, "ready": ready}
-        with tempfile.NamedTemporaryFile(mode="w", dir=self.work, delete=False) as out:
-            json.dump(record, out)
-        Path(out.name).replace(self.work / "task.json")
+        with atomic_writer(self.work / "task.json") as out:
+            out.write(json.dumps(record).encode("utf-8"))
 
     def _download(self, release):
         self._stage("planning")
@@ -362,13 +369,19 @@ class GameUpdates:
         self._stage("verifying")
         try:
             changes, obsolete = _changed_files(self.root, self.build, self.current, release, index, self._checkpoint)
-            payload = {item.md5: item for item in changes}
-            total = sum(item.size for item in payload.values())
+            payload = list({item.md5: item for item in changes}.values())
+            total = sum(item.size for item in payload)
             self._progress(0, total)
-            for item in payload.values():
-                if not transfer.matches(self.work / "files" / item.md5, item, self._checkpoint,
-                                        lambda n: self._progress(self.done + n, total)):
+
+            def advance(amount):
+                with self.lock:
+                    self._progress(self.done + amount, total)
+
+            def checked(item, info, valid):
+                if not valid:
                     raise ValueError("部分缓存已变化，请重新下载缺失的文件。")
+
+            transfer.verify_cache(payload, self.work / "files", self._checkpoint, checked, advance)
         except (ValueError, OSError):
             self.ready = False
             self._record(False)

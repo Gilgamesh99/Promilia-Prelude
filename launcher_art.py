@@ -8,7 +8,6 @@ import json
 import os
 import re
 import struct
-import tempfile
 import threading
 import zlib
 from functools import lru_cache
@@ -16,9 +15,12 @@ from itertools import islice
 from pathlib import Path
 
 import game
+from atomic_io import atomic_writer
 
 
 _CACHE_WRITE_LOCK = threading.Lock()
+_PNG_LOCK = threading.Lock()
+_VERIFIED_PNGS = set()
 _MAX_HEADER = 1024 * 1024
 _MAX_IMAGE = 12 * 1024 * 1024
 _MAX_CACHE_SCAN = 128
@@ -48,8 +50,15 @@ class _ImageStream(io.BytesIO):
         return super().read(size)
 
 
+def _landscape(width, height):
+    return (640 <= width <= 8192 and 360 <= height <= 8192 and height < width <= 4 * height
+            and width * height <= 20_000_000)
+
+
 def _png_dimensions(data):
     width, height, bits, color = struct.unpack_from(">IIBB", data, 16)
+    if not _landscape(width, height):
+        return 0, 0
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
     if (not channels or bits not in (1, 2, 4, 8, 16) or (color == 3 and bits == 16)
             or (color not in (0, 3) and bits < 8)):
@@ -71,14 +80,21 @@ def _png_dimensions(data):
     pos = 8
     remaining = expected
     for _ in range(4096):
+        if pos + 12 > len(view):
+            break
         length = struct.unpack_from(">I", view, pos)[0]
         end = pos + 8 + length
         if end + 4 > len(view) or zlib.crc32(view[pos + 4:end]) != struct.unpack_from(">I", view, end)[0]:
             break
         if view[pos + 4:pos + 8] == b"IDAT":
-            remaining -= len(decoder.decompress(view[pos + 8:end], remaining + 1))
-            if remaining < 0 or decoder.unused_data:
-                break
+            # Count the decoded rows without materializing a full 32 MiB raster.
+            for start in range(pos + 8, end, 65536):
+                block = view[start:min(start + 65536, end)]
+                while block:
+                    remaining -= len(decoder.decompress(block, min(remaining + 1, 256 * 1024)))
+                    if remaining < 0 or decoder.unused_data:
+                        return 0, 0
+                    block = decoder.unconsumed_tail
         pos = end + 4
         if pos == len(view) and decoder.eof and remaining == 0:
             return width, height
@@ -119,14 +135,20 @@ def _dimensions(data, ext):
 
 def _image_digest(data, ext):
     digest = hashlib.sha256(data).hexdigest()
-    if ext == ".png" and digest in _TITLES:
-        return digest
+    if ext == ".png":
+        # Repeated archives and their extracted files share content, not paths.
+        with _PNG_LOCK:
+            if digest in _TITLES or digest in _VERIFIED_PNGS:
+                return digest
     try:
         if not game._container(_ImageStream(data), ext, len(data)):
             return None
-        width, height = _dimensions(data, ext)
-        if (640 <= width <= 8192 and 360 <= height <= 8192 and height < width <= 4 * height
-                and width * height <= 20_000_000):
+        if _landscape(*_dimensions(data, ext)):
+            if ext == ".png":
+                with _PNG_LOCK:
+                    if len(_VERIFIED_PNGS) >= 64:
+                        _VERIFIED_PNGS.pop()
+                    _VERIFIED_PNGS.add(digest)
             return digest
     except (ValueError, IndexError, struct.error, zlib.error):
         pass
@@ -233,24 +255,21 @@ def _location(entry, available):
     return int(offset), size, digest
 
 
-def _store(path, data):
+def _prepare_cache(path):
     # mkdir may create a new cache, but must never descend through a junction.
     ancestor = next((p for p in path.parents if p.exists()), None)
     if not game._dir(ancestor):
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not game._dir(path.parent):
+    return game._dir(path.parent)
+
+
+def _store(path, data):
+    if not _prepare_cache(path):
         return False
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix="art-", suffix=".tmp", delete=False) as output:
-            temp = Path(output.name)
-            output.write(data)
-        os.replace(temp, path)
-        return True
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+    with atomic_writer(path) as output:
+        output.write(data)
+    return True
 
 
 def _cached(path, size, digest):

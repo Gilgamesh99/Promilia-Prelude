@@ -5,6 +5,7 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import records
@@ -16,6 +17,7 @@ APPEARANCE = {"theme": ("light", "dark", "system"), "rail": ("expanded", "compac
 DEFAULT_APPEARANCE = {name: choices[0] for name, choices in APPEARANCE.items()}
 
 
+@lru_cache(maxsize=4096)
 def iso_time(seconds):
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat(timespec="seconds")
 
@@ -206,6 +208,16 @@ class DesktopStore:
         with self.transaction() as db:
             return self.session_list(db)
 
+    def active_account(self):
+        with self.transaction() as db:
+            return records.active_account(db)
+
+    def state_snapshot(self):
+        """Read the desktop state in one consistent SQLite snapshot."""
+        with self.transaction() as db:
+            return {"settings": self.preferences(db), "appearance": self.saved_appearance(db),
+                    "sessions": self.session_list(db), "activeAccount": records.active_account(db)}
+
     def export(self):
         with self.transaction() as db:
             sessions = self.session_list(db)
@@ -243,7 +255,11 @@ class DesktopStore:
                     raise ValueError
                 if account_id is not None and (not isinstance(account_id, str) or len(account_id) > 512):
                     raise ValueError
-                restored_sessions.append((int(start.timestamp()), int(end.timestamp()), int(end.timestamp()), account_id, account))
+                started, ended = int(start.timestamp()), int(end.timestamp())
+                # Reject times that cannot be read back before replacing the old data.
+                iso_time(started)
+                iso_time(ended)
+                restored_sessions.append((started, ended, ended, account_id, account))
             except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError) as exc:
                 raise ValueError("备份内的游玩时间或账号信息无效。") from exc
         with self.transaction(write=True) as db:
@@ -254,5 +270,6 @@ class DesktopStore:
             db.executemany("INSERT INTO background_frames (background_id, sha256, x, y) VALUES (?, ?, ?, ?)",
                            frame_rows(archive.get("backgroundFrames", {})))
             db.execute("DELETE FROM play_sessions")
+            # Export orders simultaneous starts by descending session ID.
             db.executemany("""INSERT INTO play_sessions(started, last_seen, ended, account_id, account_name)
-                VALUES (?, ?, ?, ?, ?)""", restored_sessions)
+                VALUES (?, ?, ?, ?, ?)""", reversed(restored_sessions))

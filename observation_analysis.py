@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Iterable
 
 
@@ -110,12 +111,23 @@ class _Batch:
     guaranteed_tail: int | None
 
 
+@lru_cache(maxsize=256)
+def public_time(stamp: int) -> str:
+    """Format one Unix timestamp shared by all rewards in a draw."""
+    if not stamp:
+        return ""
+    try:
+        return (datetime(1970, 1, 1, 8) + timedelta(seconds=stamp)).isoformat(timespec="seconds")
+    except OverflowError:
+        return ""  # Retain the raw timestamp outside Python's calendar.
+
+
 def _moment(row: dict) -> str | None:
     source = row.get("source") or {}
     stamp = source.get("gacha_time_raw")
     try:
         if type(stamp) is int and stamp > 0:
-            moment = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=stamp)
+            return public_time(stamp) or None
         elif row.get("time"):
             moment = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
         else:
@@ -142,6 +154,9 @@ def _public_batch(rows: list[dict], notes: set[str]) -> _Batch:
     time = next(iter(times)) if len(times) == 1 else None
     grades = {}
     for index, variants in slots.items():
+        if len(variants) == 1:
+            grades[index] = _stars(variants[0])
+            continue
         stars = {star for row in variants if (star := _stars(row)) is not None}
         conflict = len(stars) > 1 or any(
             len({_code(r["source"].get(field)) for r in variants} - {""}) > 1
@@ -224,11 +239,15 @@ def _since_gold(batches: list[_Batch]) -> tuple[int | None, int | None, str | No
 
 def analyze_observations(rows: Iterable[dict]) -> dict:
     """Summarize one account's registered rows, independently for each banner."""
+    return analyze_enriched(map(enrich_observation, rows))
+
+
+def analyze_enriched(rows: Iterable[dict], *, on_batch=None) -> dict:
+    """Optionally pass each resolved batch and its draw bounds to the daily totals."""
     groups = defaultdict(list)
     manual = []
     aliases = defaultdict(set)
-    for raw in rows:
-        row = enrich_observation(raw)
+    for row in rows:
         source = row.get("source")
         if source is None:
             manual.append(row)
@@ -258,9 +277,16 @@ def analyze_observations(rows: Iterable[dict]) -> dict:
                 # The export treats the decimal record_id string as an opaque key.
                 public[str(source["record_id"])].append(row)
             elif row.get("id") is None or row["id"] not in manual_ids:
-                batches.append(_manual_batch(row, notes))
+                batch = _manual_batch(row, notes)
+                batches.append(batch)
+                if on_batch is not None:
+                    on_batch([row], batch.low, batch.high)
                 manual_ids.add(row.get("id"))
-        batches.extend(_public_batch(batch, notes) for batch in public.values())
+        for rewards in public.values():
+            batch = _public_batch(rewards, notes)
+            batches.append(batch)
+            if on_batch is not None:
+                on_batch(rewards, batch.low, batch.high)
         known = _POOLS.get(key)
         if known is None:
             notes.add("该池类型待核。")

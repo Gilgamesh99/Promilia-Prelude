@@ -5,11 +5,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from atomic_io import atomic_writer
 
 _dialog_lock = threading.Lock()
 
@@ -24,15 +25,19 @@ def browser_window(url):
         raise OSError("无法打开桌面窗口，请检查系统默认浏览器或安装 Microsoft Edge WebView2 Runtime。")
 
 
+def window_host():
+    root = Path(__file__).resolve().parent
+    folder = root / ("window_runtime" if getattr(sys, "frozen", False) else "build/native-window")
+    return folder / "PreludeWindow.exe"
+
+
 def app_window(url, directory, theme="light"):
     if sys.platform == "win32":
-        root = Path(__file__).resolve().parent
-        folder = root / ("window_runtime" if getattr(sys, "frozen", False) else "build/native-window")
-        host = folder / "PreludeWindow.exe"
+        host = window_host()
         if host.is_file():
             try:
                 return subprocess.Popen([str(host), url + "/?window=desktop", str(directory / "Window"), theme],
-                                        cwd=folder, close_fds=True)
+                                        cwd=host.parent, close_fds=True)
             except OSError:
                 import logging
                 logging.exception("Could not start the native desktop window")
@@ -87,42 +92,44 @@ def open_external(url):
         raise OSError("未能打开默认浏览器。")
 
 
-def _dialog(callback):
-    import tkinter as tk
-    from tkinter import filedialog
+def _dialog(mode, title, initial):
     with _dialog_lock:
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            # The packaged WebView2 host already includes native file pickers.
+            host = window_host()
+            result = subprocess.run([str(host), mode, title, str(initial)], cwd=host.parent,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, encoding="utf-8")
+            if result.returncode:
+                raise OSError("无法打开系统文件对话框，请检查启动器文件是否完整。")
+            return result.stdout
+        import tkinter as tk
+        from tkinter import filedialog
         parent = tk.Tk()
         try:
             parent.withdraw()
             parent.attributes("-topmost", True)
-            return callback(filedialog, parent)
+            if mode == "--folder":
+                return filedialog.askdirectory(parent=parent, title=title, initialdir=initial, mustexist=True)
+            suffix = Path(initial).suffix.lower()
+            return filedialog.asksaveasfilename(parent=parent, title=title, initialfile=initial,
+                defaultextension=suffix, filetypes=[(suffix[1:].upper(), "*" + suffix)])
         finally:
             parent.destroy()
 
 
 def pick_folder(initial, title):
     initial_dir = initial if isinstance(initial, str) and Path(initial).is_dir() else str(Path.home())
-    return _dialog(lambda dialog, parent: dialog.askdirectory(
-        parent=parent, title=str(title or "选择目录")[:100], initialdir=initial_dir, mustexist=True)) or ""
+    return _dialog("--folder", str(title or "选择目录")[:100], initial_dir) or ""
 
 
 def _save_as(name, title, write_to):
-    suffix = Path(name).suffix.lower()
-    dest = _dialog(lambda dialog, parent: dialog.asksaveasfilename(parent=parent, title=title,
-        initialfile=name, defaultextension=suffix, filetypes=[(suffix[1:].upper(), "*" + suffix)]))
+    dest = _dialog("--save", title, name)
     if not dest:
         return False
-    dest = Path(dest)
-    tmp = tempfile.NamedTemporaryFile(mode="wb", delete=False, dir=dest.parent, prefix=".prelude-", suffix=".tmp")
-    staging = Path(tmp.name)
-    try:
-        with tmp:
-            write_to(tmp)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.replace(staging, dest)
-    finally:
-        staging.unlink(missing_ok=True)
+    with atomic_writer(Path(dest)) as tmp:
+        write_to(tmp)
+        tmp.flush()
+        os.fsync(tmp.fileno())
     return True
 
 

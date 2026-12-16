@@ -7,7 +7,7 @@ import os
 import shutil
 import stat
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -38,19 +38,69 @@ def regular(path: Path):
 
 
 def matches(path: Path, item: File, checkpoint, advance=None) -> bool:
-    info = regular(path)
+    return _matches(path, item, regular(path), checkpoint, advance)
+
+
+def _matches(path, item, info, checkpoint, advance=None):
     if not info or info.st_size != item.size or not game._dir(path.parent):
         return False
     digest = hashlib.md5()
+    remaining = item.size
     with path.open("rb") as source:
         if game._identity(info) != game._identity(os.fstat(source.fileno())):
             return False
         while chunk := source.read(_BLOCK):
             checkpoint()
+            remaining -= len(chunk)
+            if remaining < 0:
+                return False
             digest.update(chunk)
             if advance:
                 advance(len(chunk))
-    return digest.hexdigest() == item.md5
+    return remaining == 0 and digest.hexdigest() == item.md5
+
+
+def verify_cache(files, directory, checkpoint, complete, advance=None):
+    """Hash large blobs concurrently. Only the caller processes the results."""
+    if not game._dir(directory):
+        raise ValueError("更新缓存目录不可用。")
+    stopped = threading.Event()
+
+    def check():
+        if stopped.is_set():
+            raise CancelledError
+        checkpoint()
+
+    # Bound both open files and queued jobs even for very large inventories.
+    with ThreadPoolExecutor(4, thread_name_prefix="game-verify") as pool:
+        try:
+            for start in range(0, len(files), 8):
+                jobs = {}
+                for item in files[start:start + 8]:
+                    checkpoint()
+                    path = directory / item.md5
+                    info = regular(path)
+                    if info and info.st_size == item.size and item.size >= _BLOCK and len(files) > 1:
+                        job = pool.submit(_matches, path, item, info, check, advance)
+                        jobs[job] = item, info
+                    else:
+                        complete(item, info, _matches(path, item, info, checkpoint, advance))
+                if not jobs:
+                    continue
+                for job in as_completed(jobs):
+                    item, info = jobs[job]
+                    complete(item, info, job.result())
+        finally:
+            stopped.set()
+
+
+def _unchanged(path, info):
+    # A checksum pass may take minutes. Never remove a replacement or a redirected file.
+    if not game._dir(path.parent):
+        raise ValueError("缓存目录已变更。")
+    current = regular(path)
+    if not info or not current or game._identity(info) != game._identity(current):
+        raise ValueError("下载缓存已变更，请重试。")
 
 
 def _receive(connection, item, path, offset, checkpoint, advance):
@@ -129,9 +179,12 @@ class _Client:
                     if attempt == 2:
                         raise ValueError("官方下载连接中断，已保留进度，请稍后继续。") from exc
                     continue
-            if matches(part, item, checkpoint):
-                if not game._dir(directory):
-                    raise ValueError("缓存目录已变更。")
+            info = regular(part)
+            valid = _matches(part, item, info, checkpoint)
+            _unchanged(part, info)
+            if valid:
+                if regular(final):
+                    raise ValueError("下载缓存已变更，请重试。")
                 part.replace(final)
                 return
             part.unlink(missing_ok=True)
@@ -142,26 +195,29 @@ class _Client:
 
 def transfer(files: list[File], directory: Path, servers, checkpoint, report):
     """Inputs are unique by digest. Only a verified .part is promoted to the cache."""
-    if not game._dir(directory):
-        raise ValueError("更新缓存目录不可用。")
     total = sum(item.size for item in files)
     done, pending = 0, []
-    for item in files:
-        checkpoint()
-        final = directory / item.md5
-        if regular(final):
-            if matches(final, item, checkpoint):
-                done += item.size
-                report(done, total)
-                continue
+
+    def checked(item, info, valid):
+        nonlocal done
+        if valid:
+            done += item.size
+            report(done, total)
+            return
+        if info:
+            final = directory / item.md5
+            _unchanged(final, info)
             final.unlink()
         part = directory / (item.md5 + ".part")
         info = regular(part)
         if info and info.st_size <= item.size:
             done += info.st_size
         elif info:
+            _unchanged(part, info)
             part.unlink()
         pending.append(item)
+
+    verify_cache(files, directory, checkpoint, checked)
     report(done, total)
     if not pending:
         return

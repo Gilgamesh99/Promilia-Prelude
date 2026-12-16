@@ -18,6 +18,8 @@ import toolbox
 from desktop_store import DesktopStore, focus_coordinates, path_preferences
 from version import VERSION
 
+DISCOVERY_KEYS = ("gameDir", "launcherDir", "screenshotDir")
+
 
 class Application:
     def __init__(self, data_dir):
@@ -27,29 +29,38 @@ class Application:
         self.lock = threading.RLock()
         self.process = None
         self.discovery = None
+        self.discovery_paths = None
         self.discovery_time = 0
         self.updates = GameUpdates(self)
 
     def installation(self, settings, refresh=False):
+        paths = tuple(settings.get(k) for k in DISCOVERY_KEYS)
         with self.lock:
-            if refresh or self.discovery is None or time.monotonic() - self.discovery_time > 15:
+            if (refresh or self.discovery is None or self.discovery_paths != paths
+                    or time.monotonic() - self.discovery_time > 15):
                 self.discovery = game.discover(settings)
+                self.discovery_paths = paths
                 self.discovery_time = time.monotonic()
             return self.discovery
 
     def active_account(self):
-        result = records.handle(self.data_dir, "accounts.list", {})
-        return next((a for a in result["accounts"] if a["id"] == result["activeId"]), None)
+        return self.store.active_account()
+
+    def gallery_settings(self):
+        settings = self.store.settings()
+        if not settings.get("screenshotDir"):
+            # Resolve the game once per discovery, not once for every visible tile.
+            return settings | {"screenshotDir": self.installation(settings)["screenshotExpectedDir"]}
+        return settings
 
     def running(self):
         with self.lock:
             return self.process is not None
 
     def state(self, refresh=False):
-        settings = self.store.settings()
-        return {"version": VERSION, "platform": platform.system(), "settings": settings,
-                "appearance": self.store.appearance(), "dataDir": str(self.data_dir), "game": self.installation(settings, refresh),
-                "sessions": self.store.sessions(), "running": self.running(), "activeAccount": self.active_account()}
+        snapshot = self.store.state_snapshot()
+        return snapshot | {"version": VERSION, "platform": platform.system(), "dataDir": str(self.data_dir),
+                           "game": self.installation(snapshot["settings"], refresh), "running": self.running()}
 
     def watch(self, process, session):
         try:
@@ -112,7 +123,9 @@ class Application:
             if values.get("screenshotDir") and not Path(values["screenshotDir"]).is_dir():
                 raise ValueError("所选截图目录不存在。")
             self.store.update_settings(values)
-            self.discovery = None
+            self.discovery = detected
+            self.discovery_paths = tuple(merged.get(k) for k in DISCOVERY_KEYS)
+            self.discovery_time = time.monotonic()
         return self.state()
 
     def check_installation(self):
@@ -203,12 +216,12 @@ class Application:
         if action == "news":
             return news.get_news(self.data_dir, bool(payload.get("refresh")))
         if action == "screenshots":
-            return game.screenshots(self.store.settings())
+            return game.screenshots(self.gallery_settings())
         if action in ("shot.export", "shot.reveal"):
             identifier = payload.get("id")
             if not isinstance(identifier, str):
                 raise ValueError("截图编号无效。")
-            file = game.media_path(self.store.settings(), "shot", identifier)
+            file = game.media_path(self.gallery_settings(), "shot", identifier)
             if not file:
                 raise ValueError("截图已移动或删除，请刷新图库。")
             if action == "shot.export":

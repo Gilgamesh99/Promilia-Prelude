@@ -419,6 +419,18 @@ export function createBackgrounds({api, el, button, iconButton}) {
     return current?.node.tagName === 'VIDEO' && current.item.id === data.activeId && !current.node.paused;
   }
 
+  // The glass workspace uses periodic frames even when the full-size cover is off screen.
+  function videoVisible() {
+    return !document.hidden && (library || preview || document.body.dataset.page === 'home' ||
+      document.documentElement.dataset.effectiveMaterial === 'glass');
+  }
+
+  function syncPlayback() {
+    if (current?.node.tagName !== 'VIDEO' || pending) return;
+    if (!videoVisible()) current.node.pause();
+    else if (current.node.paused && intent !== 'pause') reconcile();
+  }
+
   function setText(node, text) {
     if (node.textContent !== text) node.textContent = text;
   }
@@ -515,6 +527,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       reconcile();
     }
     function play(item, node) {
+      if (!videoVisible()) return;
       try {
         const result = node.play();
         if (result && typeof result.catch === 'function') result.catch(error => handlePlayError(error, item, node));
@@ -693,6 +706,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       document.body.classList.remove('viewing-wallpaper');
       if (parent) parent.hidden = false;
       refreshVideoScene(current?.node);
+      syncPlayback();
       sync();
       const fallback = parent?.querySelector('.background-library-head button') || document.getElementById('open-backgrounds-home');
       restoreFocus(control, fallback);
@@ -1170,8 +1184,15 @@ export function createBackgrounds({api, el, button, iconButton}) {
       if (!item) return;
       if (!rows.has(item.id)) {
         limit += pageSize;
-        renderRows();
-        draw();
+        for (const next of filtered.slice(rows.size, limit)) {
+          const row = makeRow(next.id);
+          rows.set(next.id, row);
+          row.control.tabIndex = -1;
+          updateRow(row, next);
+          list.append(row.control);
+        }
+        list.dataset.count = String(rows.size);
+        more.hidden = filtered.length <= limit;
       }
       rows.get(item.id)?.control.focus();
     }
@@ -1261,11 +1282,13 @@ export function createBackgrounds({api, el, button, iconButton}) {
       redraw = library = null;
       thumbnails?.disconnect();
       framing.close();
+      syncPlayback();
       if (requestError?.operation === 'frame') requestError = null;
       dialog.remove();
       restoreFocus(opener);
     }, {once: true});
     document.body.append(dialog);
+    syncPlayback();
     sync();
     showDialog(dialog);
     framing.schedule();
@@ -1273,6 +1296,9 @@ export function createBackgrounds({api, el, button, iconButton}) {
   }
 
   const motionChanged = () => { intent = 'auto'; reconcile(); };
+  const playback = new MutationObserver(syncPlayback);
+  playback.observe(document.body, {attributes: true, attributeFilter: ['data-page']});
+  playback.observe(document.documentElement, {attributes: true, attributeFilter: ['data-effective-material']});
   if (motion.addEventListener) motion.addEventListener('change', motionChanged);
   else motion.addListener(motionChanged);
   if (window.ResizeObserver) new ResizeObserver(scheduleScenePalette).observe(stage);

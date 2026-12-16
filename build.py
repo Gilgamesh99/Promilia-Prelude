@@ -1,6 +1,6 @@
-"""Build the Windows x64 portable release with PyInstaller 6.22.3."""
+"""Build a Windows x64 folder distribution and a self-contained portable executable."""
 
-import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -8,9 +8,10 @@ import sysconfig
 import tempfile
 from pathlib import Path
 from urllib.request import urlopen
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from version import VERSION
+from window_build import _build_lock, _sha256, build_window
 
 
 NODE_VERSION = "v24.24.0"
@@ -23,13 +24,13 @@ def update_runtime(root: Path) -> Path:
     folder = root / "build" / "update-runtime"
     folder.mkdir(parents=True, exist_ok=True)
     archive = folder / (NODE_ARCHIVE + ".zip")
-    if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != NODE_SHA256:
+    if not archive.is_file() or _sha256(archive) != NODE_SHA256:
         url = f"https://nodejs.org/dist/{NODE_VERSION}/{archive.name}"
         with tempfile.TemporaryDirectory(dir=folder) as work:
             part = Path(work) / archive.name
             with urlopen(url, timeout=120) as stream, part.open("wb") as out:
                 shutil.copyfileobj(stream, out, 1024 * 1024)
-            if hashlib.sha256(part.read_bytes()).hexdigest() != NODE_SHA256:
+            if _sha256(part) != NODE_SHA256:
                 raise RuntimeError("游戏版本管理运行时下载校验失败。")
             part.replace(archive)
     with ZipFile(archive) as package:
@@ -39,11 +40,11 @@ def update_runtime(root: Path) -> Path:
     return folder
 
 
-if __name__ == "__main__":
-    if sysconfig.get_platform() != "win-amd64":
-        raise SystemExit("请使用 Windows x64 和 64 位 x86 Python 构建 Windows 发行包。")
-    from window_build import build_window
-    root = Path(__file__).resolve().parent
+ENTRY = "PromiliaPrelude.exe"
+ARCHIVE = "PromiliaPrelude-Windows-x64.zip"
+
+
+def build_core(root: Path, work: Path, output: Path):
     native_host = build_window(root)
     runtime = update_runtime(root)
     assets = ("index.html", "app.js", "style.css", "lifecycle.js", "profile_views.js", "profile_views.css",
@@ -67,13 +68,85 @@ if __name__ == "__main__":
             StringStruct('FileDescription', '星原序曲 · 蓝色星原：旅谣增强启动器'),
             StringStruct('ProductName', '星原序曲 · Promilia Prelude'),
             StringStruct('InternalName', 'PromiliaPrelude'),
-            StringStruct('OriginalFilename', 'PromiliaPrelude.exe'),
+            StringStruct('OriginalFilename', 'PromiliaCore.exe'),
             StringStruct('FileVersion', '{VERSION}'), StringStruct('ProductVersion', '{VERSION}')])]),
             VarFileInfo([VarStruct('Translation', [0x0804, 1200])])])"""
-    with tempfile.TemporaryDirectory(prefix="promilia-build-") as work:
-        version_file = Path(work) / "version.txt"
-        version_file.write_text(metadata, encoding="utf-8")
-        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-                        "--windowed", "--name", "PromiliaPrelude", "--icon", str(root / "build" / "icons" / "icon.ico"),
-                        "--version-file", str(version_file), *bundle, "launcher.py"],
-                       cwd=root, check=True)
+    version_file = work / "version.txt"
+    version_file.write_text(metadata, encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+                    "--distpath", str(work / "dist"), "--workpath", str(work / "freeze"),
+                    "--specpath", str(root), "--exclude-module", "tkinter", "--noupx",
+                    "--windowed", "--name", "PromiliaCore", "--icon", str(root / "build/icons/icon.ico"),
+                    "--version-file", str(version_file), *bundle, "launcher.py"],
+                   cwd=root, check=True, env={**os.environ, "TEMP": str(work), "TMP": str(work)})
+    (work / "dist/PromiliaCore").rename(output / "runtime")
+
+
+def build_entry(root: Path, work: Path, target: Path, *, portable=False):
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    version = work / "Version.cs"
+    version.write_text(f'[assembly: System.Reflection.AssemblyVersion("{VERSION}.0")]\n', encoding="utf-8")
+    options = []
+    if portable:
+        options = ["/define:PORTABLE", f"/resource:{work / ARCHIVE},payload",
+                   f"/resource:{work / 'runtime.sha256'},manifest"]
+    target.parent.mkdir(exist_ok=True)
+    subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
+                    "/r:System.dll", "/r:System.Windows.Forms.dll", "/r:System.IO.Compression.dll",
+                    f"/win32icon:{root / 'build/icons/icon.ico'}", f"/out:{target}", *options,
+                    str(root / "windows/Bootstrap.cs"), str(version)], cwd=root, check=True,
+                   env={**os.environ, "TEMP": str(work), "TMP": str(work)})
+
+
+def package(root: Path, work: Path):
+    output = work / "release"
+    output.mkdir()
+    build_core(root, work, output)
+    build_entry(root, work, output / ENTRY)
+    files = sorted(path for path in (output / "runtime").rglob("*") if path.is_file())
+    manifest = [f"{_sha256(path)}  {path.relative_to(output).as_posix()}\n" for path in files]
+    (work / "runtime.sha256").write_text("".join(manifest), encoding="utf-8", newline="\n")
+    with ZipFile(work / ARCHIVE, "w", compression=ZIP_DEFLATED) as payload:
+        for path in files:
+            payload.write(path, path.relative_to(output).as_posix())
+    build_entry(root, work, output / "preview" / ENTRY, portable=True)
+    with ZipFile(work / ARCHIVE, "a", compression=ZIP_DEFLATED) as package:
+        package.write(output / ENTRY, ENTRY)
+    (work / ARCHIVE).rename(output / ARCHIVE)
+    checksums = [f"{_sha256(output / name)}  {name}\n" for name in (ARCHIVE, f"preview/{ENTRY}")]
+    (output / "SHA256SUMS.txt").write_text("".join(checksums), encoding="utf-8", newline="\n")
+    return output
+
+
+def publish(output: Path, dist: Path):
+    """Replace only our build outputs. A locked executable must not leave a mixed runtime."""
+    dist.mkdir(exist_ok=True)
+    previous = output.parent / "previous"
+    moved, installed = [], []
+    try:
+        for name in ("runtime", ENTRY, f"preview/{ENTRY}", ARCHIVE, "SHA256SUMS.txt"):
+            destination = dist / name
+            destination.parent.mkdir(exist_ok=True)
+            if destination.exists():
+                backup = previous / name
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                destination.rename(backup)
+                moved.append((backup, destination))
+            (output / name).rename(destination)
+            installed.append((destination, output / name))
+    except OSError:
+        for source, target in reversed(installed):
+            source.rename(target)
+        for source, target in reversed(moved):
+            source.rename(target)
+        raise
+
+
+if __name__ == "__main__":
+    if sysconfig.get_platform() != "win-amd64":
+        raise SystemExit("请使用 Windows x64 和 64 位 x86 Python 构建 Windows 发行包。")
+    root = Path(__file__).resolve().parent
+    build = root / "build"
+    build.mkdir(exist_ok=True)
+    with _build_lock(build / "package.lock"), tempfile.TemporaryDirectory(prefix="package-", dir=build) as working:
+        publish(package(root, Path(working)), root / "dist")

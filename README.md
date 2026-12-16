@@ -26,6 +26,17 @@
 
 切换档案不会切换游戏登录账号。首次安装游戏或修复损坏的客户端时，点击启动按钮旁的箭头，选择「官方启动器」。
 
+### 主分支测试版
+
+如果 v0.0.1 报错 `Could not create temporary directory!`，可以使用[最近一次成功构建](https://github.com/Gilgamesh99/Promilia-Prelude/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess)中的测试版。登录 GitHub 后，打开成功的构建记录，在页面底部下载并解压 `PromiliaPrelude-Windows-x64`。
+
+| 版本 | 打开方式 |
+| --- | --- |
+| 普通版 | 完整解压里面的 `PromiliaPrelude-Windows-x64.zip`，双击 `PromiliaPrelude.exe`。移动时请带上同级的 `runtime` 文件夹，可单独创建桌面快捷方式。 |
+| 单文件便携版 | 直接运行 `preview/PromiliaPrelude.exe`。首次打开会在本机准备运行文件。以后会逐个校验，缺失或损坏时重新解包。 |
+
+两种版本都包含游戏更新所需的运行组件。系统临时目录不可写时，星原序曲会改用数据目录下的 `Temp`，不会改变系统设置。便携版按构建内容保存 `Runtime` 缓存。退出所有启动器窗口后可以删除这份缓存，下次打开时会重新生成。
+
 ## 游戏更新和预下载
 
 此功能已加入主分支，尚未收录在 v0.0.1 发行版中。请保留国服官方启动器，星原序曲需要它的本地组件来读取版本和资源清单。
@@ -60,6 +71,8 @@
 
 档案和游玩记录保存在本机，启动器不会自动上传。点击左下角的「本地工作区」可打开数据目录，默认位置为 `%LOCALAPPDATA%\PromiliaPrelude`。
 
+主分支测试版首次建档时，如果默认位置不可写，会尝试使用程序旁的 `PromiliaPreludeData`。已有档案优先留在原目录。移动程序前可在「本地工作区」确认实际位置。
+
 换电脑前，在「资源与设置 → 数据与备份」导出 JSON 备份。档案、游玩时长、各项记录、自定义网站、收藏和界面设置都可以随备份迁移。游戏文件、截图和背景原图需要单独复制。
 
 **恢复备份会覆盖当前数据。** 建议先导出一份当前备份。
@@ -67,9 +80,9 @@
 ## 开发
 
 <details>
-<summary>从源码运行、测试和构建 Windows 便携版</summary>
+<summary>从源码运行、测试和构建两种 Windows 版本</summary>
 
-使用带 Tk 的 Python 3.10 或更高版本。源码版的游戏更新功能还需要在系统路径中提供 Node.js 22 或更高版本。Windows 便携版已内置所需运行时。以下命令以 Python 3.12 为例，在项目根目录执行。
+使用带 Tk 的 Python 3.10 或更高版本。源码版的游戏更新功能还需要在系统路径中提供 Node.js 22 或更高版本。两种 Windows 构建均已内置所需运行时。以下命令以 Python 3.12 为例，在项目根目录执行。
 
 ```powershell
 py -3.12 -m pip install -r requirements.txt
@@ -83,11 +96,12 @@ py -3.12 launcher.py
 ```powershell
 py -3.12 -m pip install -r requirements-build.txt
 py -3.12 -m unittest discover -s tests -v
-node --test tests/updates.test.mjs
+node --test tests/updates.test.mjs tests/web_performance.test.mjs
 py -3.12 build.py
+py -3.12 tests/check_windows_package.py
 ```
 
-首次构建需要联网下载依赖、WebView2 SDK 和 [Node.js](https://nodejs.org/) Windows 运行时。构建脚本核对运行时的 SHA-256 后，将其和许可文件一并打包。构建产物为 `dist/PromiliaPrelude.exe`。
+首次构建需要联网下载依赖、WebView2 SDK 和 [Node.js](https://nodejs.org/) Windows 运行时。构建脚本核对运行时的 SHA-256 后，将其和许可文件一并打包。普通版入口位于 `dist/PromiliaPrelude.exe`，对应的完整分发包为 `dist/PromiliaPrelude-Windows-x64.zip`。单文件便携版位于 `dist/preview/PromiliaPrelude.exe`。可在 `dist` 下使用 `SHA256SUMS.txt` 核对两个分发包。
 
 </details>
 

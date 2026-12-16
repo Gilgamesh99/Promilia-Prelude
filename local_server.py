@@ -7,7 +7,6 @@ import mimetypes
 import os
 import re
 import secrets
-import shutil
 import socket
 import sqlite3
 import threading
@@ -19,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 from backgrounds import valid_header
 import game
 import native
+import thumbnails
 
 MAX_BODY = 64 * 1024 * 1024
 MIME = {".svg": "image/svg+xml", ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".webp": "image/webp",
@@ -116,6 +116,8 @@ class LocalServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server_version = "PromiliaPrelude"
     sys_version = ""
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def setup(self):
         super().setup()
@@ -126,6 +128,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def headers_for(self, status, mime, size, extra=()):
         self.send_response(status)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
@@ -148,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(status, "application/json; charset=utf-8", json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
 
     def reject_request(self, status, message):
+        self.close_connection = True
         self.send_json(status, {"ok": False, "error": message})
         if self.command != "POST":
             return
@@ -176,6 +181,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def send_stream(self, stream, count):
+        # A file can grow or shrink after stat. Never allow leftover bytes to
+        # reach the next response on the same HTTP/1.1 connection.
+        if self.command == "HEAD":
+            return
+        while count:
+            block = stream.read(min(256 * 1024, count))
+            if not block:
+                self.close_connection = True
+                return
+            self.wfile.write(block)
+            count -= len(block)
+
     def serve_background(self, identifier, preview=False):
         file, mime = self.server.app.background_file(identifier, preview)
         before = game._file(file)
@@ -195,30 +213,26 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if requested is None:
                 self.headers_for(200, mime, size, headers)
-                if self.command != "HEAD":
-                    shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+                self.send_stream(stream, size)
                 return
             start, end = requested
             count = end - start + 1
             headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
             self.headers_for(206, mime, count, headers)
-            if self.command != "HEAD":
-                stream.seek(start)
-                while count:
-                    block = stream.read(min(256 * 1024, count))
-                    if not block:
-                        break
-                    self.wfile.write(block)
-                    count -= len(block)
+            stream.seek(start)
+            self.send_stream(stream, count)
 
     def do_GET(self):
         if not self.trusted_host():
             return
-        path = unquote(urlsplit(self.path).path)
-        if path == "/health":
-            self.send_json(200, {"app": "promilia-prelude", "pid": os.getpid()})
+        if "Transfer-Encoding" in self.headers or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+            self.reject_request(400, "读取资源时无需发送请求正文。")
             return
         try:
+            path = unquote(urlsplit(self.path).path)
+            if path == "/health":
+                self.send_json(200, {"app": "promilia-prelude", "pid": os.getpid()})
+                return
             if path in ("/", "/index.html"):
                 template = (self.server.web_root / "index.html").read_text(encoding="utf-8")
                 appearance = self.server.app.store.appearance()
@@ -236,22 +250,35 @@ class Handler(BaseHTTPRequestHandler):
                 if kind in ("background", "preview"):
                     self.serve_background(identifier, preview=kind == "preview")
                     return
-                if kind not in ("hero", "shot"):
+                if kind not in ("hero", "shot", "thumb"):
                     raise FileNotFoundError
-                candidate = game.media_path(self.server.app.store.settings(), kind, identifier)
+                app = self.server.app
+                candidate = (game.media_path(app.store.settings(), "hero", identifier) if kind == "hero"
+                             else game.media_path(app.gallery_settings(), "shot", identifier))
                 if not candidate:
                     raise FileNotFoundError
                 file = Path(candidate)
+                info = game._file(file, game._MAX_IMAGE)
+                if not info or (kind != "hero" and game._shot_id(file, info) != identifier):
+                    raise FileNotFoundError
+                if kind == "thumb":
+                    preview = thumbnails.screenshot(file, MIME[file.suffix.lower()], info)
+                    if preview:
+                        self.send_bytes(200, "image/webp", preview)
+                        return
             else:
+                info = None
                 file = (self.server.web_root / path.lstrip("/")).resolve()
                 if not file.is_relative_to(self.server.web_root):
                     raise FileNotFoundError
             mime = MIME.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
             with file.open("rb") as stream:
-                size = os.fstat(stream.fileno()).st_size
+                opened = os.fstat(stream.fileno())
+                if info and (opened.st_nlink != 1 or game._identity(opened) != game._identity(info)):
+                    raise FileNotFoundError
+                size = opened.st_size
                 self.headers_for(200, mime, size)
-                if self.command != "HEAD":
-                    shutil.copyfileobj(stream, self.wfile)
+                self.send_stream(stream, size)
         except (FileNotFoundError, IsADirectoryError, PermissionError, ValueError):
             self.send_json(404, {"ok": False, "error": "找不到该资源。"})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -259,6 +286,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.trusted_host():
+            return
+        if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
+            self.reject_request(400, "请求长度无效。")
             return
         if self.path != "/api":
             self.reject_request(404, "找不到该操作。")
@@ -271,11 +301,23 @@ class Handler(BaseHTTPRequestHandler):
             self.reject_request(415, "请求格式必须为 JSON。")
             return
         try:
-            size = int(self.headers.get("Content-Length", "0"))
+            length = self.headers["Content-Length"]
+            if not re.fullmatch(r"[0-9]{1,10}", length):
+                self.reject_request(400, "请求长度无效。")
+                return
+            size = int(length)
             if size < 1 or size > MAX_BODY:
                 self.reject_request(413, "文件过大或为空，单次请求上限为 64 MiB。")
                 return
-            request = json.loads(self.rfile.read(size))
+            try:
+                content = self.rfile.read(size)
+            except OSError:
+                self.close_connection = True
+                return
+            if len(content) != size:
+                self.reject_request(400, "请求未接收完整。")
+                return
+            request = json.loads(content)
             if not isinstance(request, dict) or not isinstance(request.get("action"), str):
                 raise ValueError("请求格式无效。")
             action, payload = request["action"], request.get("payload", {})

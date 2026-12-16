@@ -9,6 +9,11 @@ const phases = {
   installed: '更新已安装', recovery: '安装意外中断', recovering: '正在恢复游戏文件', clearing: '正在清理下载'
 };
 
+// Replacing unchanged text nodes on each transfer poll invalidates layout and live regions.
+function setText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
 export function createUpdates({api, el, button, notify, errorText, dateTime, sizeText, readState, launch,
   settingsSection, settingsFocus, gamePathFocus, confirmAction}) {
   let state, data = {}, problem = '', pending, timer, render;
@@ -146,14 +151,14 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   function actionButton(className) {
     const control = button(null, null, className, () => run(control.dataset.action));
     const paint = spec => {
-      control.hidden = !spec;
+      control.toggleAttribute('hidden', !spec);
       if (!spec) return;
       const [action, label, symbol] = spec;
       if (control.dataset.action !== action || control.textContent !== label) {
         control.dataset.action = action;
         control.replaceChildren(icon(symbol, 16), el('span', '', label));
       }
-      control.disabled = disabled(action);
+      control.toggleAttribute('disabled', disabled(action));
     };
     return {control, paint};
   }
@@ -162,10 +167,10 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     const bar = el('progress', 'update-meter');
     bar.setAttribute('aria-label', '游戏更新进度');
     const paint = () => {
-      bar.hidden = !['planning', 'downloading', 'verifying', 'pausing', 'paused', 'installing', 'recovering'].includes(data.phase);
+      bar.toggleAttribute('hidden', !['planning', 'downloading', 'verifying', 'pausing', 'paused', 'installing', 'recovering'].includes(data.phase));
       if (!bar.hidden && data.total > 0) {
-        bar.max = data.total;
-        bar.value = data.done;
+        if (bar.max !== data.total) bar.max = data.total;
+        if (!bar.hasAttribute('value') || bar.value !== data.done) bar.value = data.done;
       } else bar.removeAttribute('value');
     };
     return {bar, paint};
@@ -207,19 +212,22 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
       syncPlay();
       const current = data.current || state?.game?.version;
       const issue = problem || data.error;
-      label.textContent = current ? '版本 ' + current : '版本管理';
+      let title = current ? '版本 ' + current : '版本管理';
       if (state?.game?.gameExe && !launchLock()) {
-        if (!state.game.launcherExe) label.textContent += ' · 待定位官方启动器';
-        else if (issue && !checking() && !data.target) label.textContent += ' · 检查失败';
+        if (!state.game.launcherExe) title += ' · 待定位官方启动器';
+        else if (issue && !checking() && !data.target) title += ' · 检查失败';
       }
-      version.setAttribute('aria-label', current ? label.textContent + '，游戏版本管理' : '游戏版本管理');
+      if (label.textContent !== title || !version.hasAttribute('aria-label')) {
+        label.textContent = title;
+        version.setAttribute('aria-label', current ? title + '，游戏版本管理' : '游戏版本管理');
+      }
       // Leave the controls in place during a background refresh without offering stale actions.
       if (checking() && data.target) {
         action.control.disabled = true;
         return;
       }
       const spec = primary();
-      transfer.hidden = !launchLock() && (!data.target || !state?.game?.gameExe || !state.game.launcherExe);
+      transfer.toggleAttribute('hidden', !launchLock() && (!data.target || !state?.game?.gameExe || !state.game.launcherExe));
       if (transfer.hidden) return;
       // Keep keyboard order in step with the visible primary action. A preload never displaces Play.
       const update = data.kind === 'update';
@@ -240,9 +248,13 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
       else if (!preload && data.phase === 'downloading') text = '下载中';
       line.paint();
       const captionText = [text, data.target].filter(Boolean).join(' ');
-      if (status.textContent !== captionText) status.textContent = captionText;
-      summary.textContent = !line.bar.hidden && progress() ? captionText + ' · ' + progress() : captionText;
-      detail.setAttribute('aria-label', summary.textContent + '，查看版本管理');
+      setText(status, captionText);
+      const percent = line.bar.hidden ? '' : progress();
+      const description = percent ? captionText + ' · ' + percent : captionText;
+      if (summary.textContent !== description) {
+        summary.textContent = description;
+        detail.setAttribute('aria-label', description + '，查看版本管理');
+      }
       action.paint(spec);
     };
     render();
@@ -313,26 +325,25 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
       const game = state?.game;
       const error = problem || data.error;
       const unknown = error ? '暂不可用' : '待检查';
-      values[0].textContent = data.current || game?.version || (game?.gameExe ? '版本未知' : '未定位');
-      values[1].textContent = data.released || unknown;
-      values[2].textContent = data.preload || (data.checkedAt && !error ? '暂未开放' : unknown);
-      const message = statusText();
-      if (label.textContent !== message) label.textContent = message;
-      checked.textContent = data.checkedAt ? '上次检查 ' + dateTime(data.checkedAt) : '';
+      setText(values[0], data.current || game?.version || (game?.gameExe ? '版本未知' : '未定位'));
+      setText(values[1], data.released || unknown);
+      setText(values[2], data.preload || (data.checkedAt && !error ? '暂未开放' : unknown));
+      setText(label, statusText());
+      setText(checked, data.checkedAt ? '上次检查 ' + dateTime(data.checkedAt) : '');
       line.paint();
-      amount.textContent = !line.bar.hidden && data.total > 0 ? `${progress()} · ${bytes(data.done)} / ${bytes(data.total)}` : '';
-      speed.textContent = data.phase === 'downloading' ? bytes(data.speed) + '/s' : '';
-      cached.textContent = data.cached || data.canClear ? '已缓存 ' + bytes(data.cached) : '';
-      space.textContent = game?.gameExe && data.free >= 0 ? '可用空间 ' + bytes(data.free) : '';
-      info.textContent = hint();
-      issue.hidden = !error;
-      if (error && issue.textContent !== error) issue.textContent = error;
+      setText(amount, !line.bar.hidden && data.total > 0 ? `${progress()} · ${bytes(data.done)} / ${bytes(data.total)}` : '');
+      setText(speed, data.phase === 'downloading' ? bytes(data.speed) + '/s' : '');
+      setText(cached, data.cached || data.canClear ? '已缓存 ' + bytes(data.cached) : '');
+      setText(space, game?.gameExe && data.free >= 0 ? '可用空间 ' + bytes(data.free) : '');
+      setText(info, hint());
+      issue.toggleAttribute('hidden', !error);
+      if (error) setText(issue, error);
       action.paint(primary());
-      check.hidden = !game?.gameExe || !game.launcherExe || Boolean(launchLock());
-      check.disabled = Boolean(data.busy || disabled('check'));
-      clear.hidden = !data.canClear || Boolean(launchLock());
-      clear.disabled = disabled('clear');
-      official.hidden = !game?.launcherExe || Boolean(launchLock()) || Boolean(game?.gameExe && !error);
+      check.toggleAttribute('hidden', !game?.gameExe || !game.launcherExe || Boolean(launchLock()));
+      check.toggleAttribute('disabled', Boolean(data.busy || disabled('check')));
+      clear.toggleAttribute('hidden', !data.canClear || Boolean(launchLock()));
+      clear.toggleAttribute('disabled', disabled('clear'));
+      official.toggleAttribute('hidden', !game?.launcherExe || Boolean(launchLock()) || Boolean(game?.gameExe && !error));
     };
     render();
     return section;

@@ -411,9 +411,41 @@ internal sealed class PreludeWindow : Form
         }
     }
 
+    private static int PickPath(string[] args)
+    {
+        try
+        {
+            Application.EnableVisualStyles();
+            string selected;
+            if (args[0] == "--folder")
+            {
+                using (var dialog = new FolderBrowserDialog { Description = args[1], SelectedPath = args[2] })
+                {
+                    if (dialog.ShowDialog() != DialogResult.OK) return 0;
+                    selected = dialog.SelectedPath;
+                }
+            }
+            else
+            {
+                string ext = Path.GetExtension(args[2]).TrimStart('.');
+                using (var dialog = new SaveFileDialog { Title = args[1], FileName = Path.GetFileName(args[2]),
+                       DefaultExt = ext, RestoreDirectory = true, Filter = ext.ToUpperInvariant() + "|*." + ext })
+                {
+                    if (dialog.ShowDialog() != DialogResult.OK) return 0;
+                    selected = dialog.FileName;
+                }
+            }
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(selected);
+            using (var output = Console.OpenStandardOutput()) output.Write(bytes, 0, bytes.Length);
+            return 0;
+        }
+        catch (Exception) { return 2; }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 3 && (args[0] == "--folder" || args[0] == "--save")) return PickPath(args);
         Uri local;
         if ((args.Length != 2 && args.Length != 3) || !Uri.TryCreate(args[0], UriKind.Absolute, out local) ||
             local.Scheme != Uri.UriSchemeHttp || local.Host != "127.0.0.1" || local.UserInfo.Length != 0 ||

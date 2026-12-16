@@ -4,7 +4,6 @@ import hashlib
 import http.client
 import logging
 import os
-import tempfile
 import threading
 import time
 import urllib.request
@@ -17,6 +16,7 @@ import game_art
 import launcher_art
 import thumbnails
 import website_art
+from atomic_io import atomic_writer
 from version import VERSION
 
 FORMATS = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/avif": ".avif",
@@ -84,7 +84,9 @@ def _website_target(directory, row):
 def _matches_cache(path, row, identity):
     try:
         with game_art._opened(path, LIMITS[row["kind"]]) as (stream, info):
-            if game._identity(info) != identity or not valid_header(stream.read(64), row["mime"]):
+            if game._identity(info) != identity:
+                return None
+            if not valid_header(stream.read(64), row["mime"]):
                 return False
             if row.get("sha256"):
                 stream.seek(0)
@@ -115,31 +117,25 @@ def download(row, destination):
         head = response.read(64)
         if not valid_header(head, mime):
             raise ValueError("官网素材格式已变更。")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=destination.parent, prefix="fetch-", suffix=".tmp", delete=False) as out:
-                temp = Path(out.name)
-                block = head
-                while block:
-                    total += len(block)
-                    if total > limit or time.monotonic() > deadline:
-                        raise ValueError("官网素材下载超过大小或时间限制。")
-                    digest.update(block)
-                    out.write(block)
-                    block = response.read(256 * 1024)
-                if (length is not None and total != int(length)) or total != row.get("size", total):
-                    raise ValueError("官网素材下载不完整。")
-                if row.get("sha256") and digest.hexdigest() != row["sha256"]:
-                    raise ValueError("官网素材校验失败。")
-                out.flush()
-                os.fsync(out.fileno())
-                identity = game._identity(os.fstat(out.fileno()))
-            os.replace(temp, destination)
-            return identity
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        if not launcher_art._prepare_cache(destination):
+            raise OSError("官网素材缓存目录不可用。")
+        with atomic_writer(destination) as out:
+            block = head
+            while block:
+                total += len(block)
+                if total > limit or time.monotonic() > deadline:
+                    raise ValueError("官网素材下载超过大小或时间限制。")
+                digest.update(block)
+                out.write(block)
+                block = response.read(256 * 1024)
+            if (length is not None and total != int(length)) or total != row.get("size", total):
+                raise ValueError("官网素材下载不完整。")
+            if row.get("sha256") and digest.hexdigest() != row["sha256"]:
+                raise ValueError("官网素材校验失败。")
+            out.flush()
+            os.fsync(out.fileno())
+            identity = game._identity(os.fstat(out.fileno()))
+        return identity
 
 
 class BackgroundLibrary:

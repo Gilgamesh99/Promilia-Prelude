@@ -25,6 +25,7 @@ _MAX_IMAGE = 64 * 1024 * 1024
 _MAX_VIDEO = 512 * 1024 * 1024
 _MIMES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
           ".mp4": "video/mp4", ".webm": "video/webm"}
+_MEDIA_SUFFIXES = tuple(_MIMES)
 
 
 def _landscape(width, height):
@@ -87,7 +88,7 @@ def _webp_size(probe, size):
         if kind == b"VP8X":
             if offset != 12 or length != 10:
                 break
-            header = probe.read(10)
+            header = probe.at(offset + 8, 10)
             if header[0] & 0xc3 or header[1:4] != bytes(3):  # Reserved flags or an animation.
                 break
             canvas = int.from_bytes(header[4:7], "little") + 1, int.from_bytes(header[7:10], "little") + 1
@@ -356,11 +357,14 @@ def _candidates(root):
             pass  # Entries already read still count toward the global limit.
         remaining -= len(batch)
         for entry in sorted(batch, key=lambda e: (e.name.casefold(), e.name)):
-            path = folder / entry.name
-            if game._local_path(str(path)) != path:
-                continue
             try:
-                if entry.is_dir(follow_symlinks=False):
+                directory = entry.is_dir(follow_symlinks=False)
+                if not directory and not entry.name.lower().endswith(_MEDIA_SUFFIXES):
+                    continue
+                path = Path(entry.path)
+                if game._local_path(str(path)) != path:
+                    continue
+                if directory:
                     if depth < _MAX_DEPTH:
                         folders.append((path, depth + 1))
                 elif path.suffix.lower() in _MIMES and entry.is_file(follow_symlinks=False):

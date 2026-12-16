@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import re
 import secrets
@@ -39,6 +40,8 @@ _MD5 = re.compile(r"[a-f0-9]{32}")
 _MAX_LOG = 64 * 1024 * 1024
 
 
+# Only the spelling is reusable across entries, never the state of a path on disk.
+@lru_cache(maxsize=512)
 def _component(text: str) -> bool:
     return bool(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_. -]{0,254}", text)
                 and not text.endswith((" ", ".")) and not _DEVICE.match(text))

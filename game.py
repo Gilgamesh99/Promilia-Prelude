@@ -28,8 +28,13 @@ _shot_paths: dict[str, Path] = {}
 
 
 def _local_path(value) -> Path | None:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value.strip() or len(value) > 32767:
         return None
+    return _cached_path(value) if len(value) <= 1024 else _parsed_path(value)
+
+
+def _parsed_path(value: str) -> Path | None:
+    """Cache syntax only. All filesystem checks must still run for each access."""
     text = value.strip()
     if text.startswith(("\\", "//")) or any(ord(c) < 32 for c in text):
         return None
@@ -42,6 +47,9 @@ def _local_path(value) -> Path | None:
     )):
         return None
     return path
+
+
+_cached_path = lru_cache(maxsize=2048)(_parsed_path)
 
 
 def _plain(path: Path | None):
@@ -65,10 +73,13 @@ def _dir(path: Path | None) -> bool:
 
 def _file(path: Path, maximum: int | None = None):
     info = _plain(path)
-    if (info and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0
-            and (maximum is None or info.st_size <= maximum)):
-        return info
-    return None
+    return info if info and _regular(info, maximum) else None
+
+
+def _regular(info, maximum):
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size > 0
+            and not (getattr(info, "st_file_attributes", 0) & 0x400)
+            and (maximum is None or info.st_size <= maximum))
 
 
 def _identity(info) -> tuple[int, ...]:
@@ -239,9 +250,12 @@ def _selected(settings: dict, key: str) -> bool:
 
 
 def _programs(settings: dict) -> tuple[Path | None, Path | None]:
-    records = _registrations()
     game_dir = _local_path(settings.get("gameDir"))
     launcher_dir = _local_path(settings.get("launcherDir"))
+    if _selected(settings, "gameDir") and _selected(settings, "launcherDir") and (
+            not launcher_dir or _version(launcher_dir.name)):
+        return _game_at(game_dir), _launcher_at(launcher_dir, "")
+    records = _registrations()
     root = launcher_dir.parent if launcher_dir and _version(launcher_dir.name) else launcher_dir
     versions = {r: version for _, r, version in records if r and version}
     game_locations = []
@@ -256,11 +270,20 @@ def _programs(settings: dict) -> tuple[Path | None, Path | None]:
     for game, registered_root, _ in records:
         game_locations.extend((game, registered_root))
         launcher_locations.extend((registered_root, game.parent if game and game.name.casefold() == _GAME_FOLDER.casefold() else None))
-    common = list(_common_roots())
-    game_locations = [game_dir] if _selected(settings, "gameDir") else game_locations + common
-    launcher_locations = [launcher_dir] if _selected(settings, "launcherDir") else launcher_locations + common
+    game_locations = [game_dir] if _selected(settings, "gameDir") else game_locations
+    launcher_locations = [launcher_dir] if _selected(settings, "launcherDir") else launcher_locations
     game_exe = next((exe for p in dict.fromkeys(game_locations) if p and (exe := _game_at(p))), None)
     launcher_exe = next((exe for p in dict.fromkeys(launcher_locations) if p and (exe := _launcher_at(p, versions.get(p, "")))), None)
+    need_game = not game_exe and not _selected(settings, "gameDir")
+    need_launcher = not launcher_exe and not _selected(settings, "launcherDir")
+    if need_game or need_launcher:
+        for p in _common_roots():
+            if need_game and not game_exe:
+                game_exe = _game_at(p)
+            if need_launcher and not launcher_exe:
+                launcher_exe = _launcher_at(p, versions.get(p, ""))
+            if (game_exe or not need_game) and (launcher_exe or not need_launcher):
+                break
     return game_exe, launcher_exe
 
 
@@ -360,9 +383,11 @@ def _container(stream, ext: str, size: int) -> bool:
     return False
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=8192)
 def _image_at(path: Path, identity: tuple[int, ...]) -> bool:
     try:
+        if not _dir(path.parent):
+            return False
         with path.open("rb") as stream:
             info = os.fstat(stream.fileno())
             return (info.st_nlink == 1 and _identity(info) == identity
@@ -486,14 +511,22 @@ def _shot_id(path: Path, info) -> str:
 def screenshots(settings: dict) -> list[dict]:
     """List verified direct children of the selected gallery, newest first."""
     folder = _photo_folder(settings)
-    if not _dir(folder):
+    parent = _plain(folder)
+    if not parent or not stat.S_ISDIR(parent.st_mode):
         return []
     rows = []
     paths = {}
     try:
         for path in folder.iterdir():
-            info = _image_info(path)
-            if info:
+            # One directory walk per listing. Check the full parent chain again
+            # before decoding a new image and before serving an individual file.
+            if path.suffix.lower() not in _IMAGES or not _local_path(str(path)):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if _regular(info, _MAX_IMAGE) and _image_at(path, _identity(info)):
                 identifier = _shot_id(path, info)
                 try:
                     modified = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
@@ -502,6 +535,9 @@ def screenshots(settings: dict) -> list[dict]:
                 paths[identifier] = path
                 rows.append((info.st_mtime_ns, {"id": identifier, "name": path.name, "modified": modified, "size": info.st_size}))
     except OSError:
+        return []
+    after = _plain(folder)
+    if not after or not os.path.samestat(parent, after):
         return []
     rows.sort(key=lambda row: (-row[0], row[1]["name"].casefold(), row[1]["name"]))
     with _shots_lock:

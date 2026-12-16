@@ -26,6 +26,10 @@ FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP", "imag
 _LOCKS = tuple(threading.Lock() for _ in range(32))
 # Each full raster can be over 100 MiB, even when the compressed PNG is tiny.
 _DECODERS = threading.BoundedSemaphore(2)
+# Pillow can raise KeyError when an optional codec is absent from the registry.
+_IMAGE_ERRORS = (OSError, ValueError, EOFError, SyntaxError, struct.error, KeyError, IndexError, OverflowError)
+if Image is not None:
+    _IMAGE_ERRORS += (Image.DecompressionBombError,)
 
 
 def _webp_size(stream, info):
@@ -38,17 +42,25 @@ def _webp_size(stream, info):
 @lru_cache(maxsize=256)
 def _valid_thumbnail(path, identity):
     """Check the small cached WebP once per file identity, including after restart."""
+    with game_art._opened(path, MAX_OUTPUT) as (stream, info):
+        if game._identity(info) != identity:
+            raise ValueError("背景缩略图已变化。")
+        width, height = _webp_size(stream, info)
+        if not (0 < width <= SIZE[0] and 0 < height <= SIZE[1]):
+            return False
+        with Image.open(stream, formats=("WEBP",)) as image:
+            image.load()
+            return True
+
+
+def _cached(path):
+    info = game._file(path, MAX_OUTPUT)
+    if not info:
+        return False
+    # A transient read error must not poison the identity cache.
     try:
-        with game_art._opened(path, MAX_OUTPUT) as (stream, info):
-            if game._identity(info) != identity:
-                return False
-            width, height = _webp_size(stream, info)
-            if not (0 < width <= SIZE[0] and 0 < height <= SIZE[1]):
-                return False
-            with Image.open(stream, formats=("WEBP",)) as image:
-                image.load()
-                return True
-    except (OSError, ValueError, EOFError, SyntaxError, struct.error, Image.DecompressionBombError):
+        return _valid_thumbnail(path, game._identity(info))
+    except _IMAGE_ERRORS:
         return False
 
 
@@ -68,11 +80,30 @@ def _render(path, mime, identity):
             orientation = image.getexif().get(274, 1)
             box = SIZE[::-1] if orientation in (5, 6, 7, 8) else SIZE
             image.thumbnail(box, Image.Resampling.LANCZOS)
-            with ImageOps.exif_transpose(image) as preview, io.BytesIO() as output:
-                preview.save(output, format="WEBP", quality=80, method=3)
+            ImageOps.exif_transpose(image, in_place=True)
+            with io.BytesIO() as output:
+                image.save(output, format="WEBP", quality=80, method=3)
                 if not 0 < output.tell() <= MAX_OUTPUT:
                     raise ValueError("背景预览超出大小限制。")
                 return output.getvalue()
+
+
+@lru_cache(maxsize=96)
+def _shot_preview(path, mime, identity):
+    # Keep personal screenshots out of the persistent artwork cache.
+    with _DECODERS:
+        return _render(path, mime, identity)
+
+
+def screenshot(path, mime, info):
+    """Return a small in-memory WebP, or let the caller serve the original."""
+    if Image is None or not 96 * 1024 < info.st_size <= MAX_BYTES:
+        return None
+    try:
+        with _LOCKS[hash(path) % len(_LOCKS)]:
+            return _shot_preview(path, mime, game._identity(info))
+    except _IMAGE_ERRORS:
+        return None
 
 
 def thumbnail(directory, identifier, revision, path, mime, info):
@@ -82,17 +113,15 @@ def thumbnail(directory, identifier, revision, path, mime, info):
     stamp = ("webp-400x240-v1", identifier, revision)
     target = directory / (hashlib.sha256(repr(stamp).encode("utf-8")).hexdigest() + ".webp")
     with _LOCKS[hash(target) % len(_LOCKS)]:
-        cached = game._file(target, MAX_OUTPUT)
-        if cached and _valid_thumbnail(target, game._identity(cached)):
+        if _cached(target):
             return target, "image/webp"
         try:
             with _DECODERS:
                 data = _render(path, mime, game._identity(info))
             if not launcher_art._store(target, data):
                 raise FileNotFoundError("背景预览缓存目录不可用。")
-        except (OSError, ValueError, EOFError, SyntaxError, struct.error, Image.DecompressionBombError) as exc:
+        except _IMAGE_ERRORS as exc:
             # A different process may already serve the complete same-revision file on Windows.
-            cached = game._file(target, MAX_OUTPUT)
-            if not cached or not _valid_thumbnail(target, game._identity(cached)):
+            if not _cached(target):
                 raise FileNotFoundError("无法生成背景缩略图。") from exc
         return target, "image/webp"

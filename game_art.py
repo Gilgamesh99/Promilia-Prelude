@@ -28,6 +28,8 @@ _SCAN_ENTRIES = 24
 _MAX_ART = 8
 # Stable lock stripes keep publication for one path exclusive without retaining every past path.
 _CACHE_LOCKS = tuple(threading.Lock() for _ in range(32))
+_NATIVE_LOCK = threading.Lock()
+_NATIVE_DIGESTS = {}
 _IMAGE_TYPES = {".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 _VIDEO_TYPES = {".mp4": "video/mp4", ".webm": "video/webm"}
 _PACKED_TYPES = {**_IMAGE_TYPES, **_VIDEO_TYPES}
@@ -96,17 +98,69 @@ def _cache_file(cache, data, suffix, digest):
 
 
 def _png(pixels, width, height, channels):
-    def chunk(tag, content):
-        return (struct.pack(">I", len(content)) + tag + content
-                + struct.pack(">I", zlib.crc32(tag + content)))
+    parts = [b"\x89PNG\r\n\x1a\n"]
+
+    def chunk(tag, blocks):
+        parts.append(struct.pack(">I4s", sum(map(len, blocks)), tag))
+        crc = zlib.crc32(tag)
+        for block in blocks:
+            parts.append(block)
+            crc = zlib.crc32(block, crc)
+        parts.append(struct.pack(">I", crc))
 
     stride = width * channels
     # Unity's first row is at the bottom. A zero PNG filter preserves the RGBA
     # bytes, including semi-transparent pixels, without a platform image library.
-    packed = zlib.compress(b"".join(b"\0" + pixels[start:start + stride]
-                                    for start in range(len(pixels) - stride, -1, -stride)), 3)
+    encoder = zlib.compressobj(3)
+    packed = []
+    for start in range(len(pixels) - stride, -1, -stride):
+        block = encoder.compress(b"\0" + pixels[start:start + stride])
+        if block:
+            packed.append(block)
+    packed.append(encoder.flush())
     header = struct.pack(">IIBBBBB", width, height, 8, {3: 2, 4: 6}[channels], 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", packed) + chunk(b"IEND", b"")
+    chunk(b"IHDR", [header])
+    chunk(b"IDAT", packed)
+    chunk(b"IEND", [])
+    return b"".join(parts)
+
+
+def _cached_png(path, size, digest):
+    with _CACHE_LOCKS[hash(path) % len(_CACHE_LOCKS)]:
+        try:
+            with _opened(path, size) as (stream, info):
+                if info.st_size != size:
+                    return False
+                check = hashlib.sha256()
+                while size:
+                    block = stream.read(min(size, 256 * 1024))
+                    if not block:
+                        return False
+                    check.update(block)
+                    size -= len(block)
+                return check.hexdigest() == digest
+        except (OSError, ValueError):
+            return False
+
+
+def _native_image(cache, raw, width, height, channels):
+    # Keep only digests. An in-place update can preserve both size and mtime,
+    # so check the source pixels and the cached PNG before skipping compression.
+    key = width, height, channels, hashlib.sha256(raw).digest()
+    with _NATIVE_LOCK:
+        cached = _NATIVE_DIGESTS.get(key)
+    if cached:
+        digest, size = cached
+        path = cache / (digest + ".png")
+        if _cached_png(path, size, digest):
+            return digest, path
+    png = _png(raw, width, height, channels)
+    digest = hashlib.sha256(png).hexdigest()
+    with _NATIVE_LOCK:
+        if key not in _NATIVE_DIGESTS and len(_NATIVE_DIGESTS) >= 64:
+            _NATIVE_DIGESTS.pop(next(iter(_NATIVE_DIGESTS)))
+        _NATIVE_DIGESTS[key] = digest, len(png)
+    return digest, _cache_file(cache, png, ".png", digest)
 
 
 def _texture_objects(stream, size):
@@ -188,9 +242,8 @@ def _native_rows(asset, cache, available):
             raw = pixels.read(count)
             if len(raw) != count:
                 continue
-            png = _png(raw, width, height, channels)
-            digest = hashlib.sha256(png).hexdigest()
-            path = _cache_file(cache, png, ".png", digest)
+            digest, path = _native_image(cache, raw, width, height, channels)
+            del raw  # Release this raster before the next read.
             if path:
                 source = "游戏本体 · 界面纹理" if name == _PLOT else "游戏本体 · Unity 纹理"
                 row = _row(asset.name + "/" + name, title, source, path, treatment=name == _PLOT)
@@ -213,9 +266,12 @@ def _files(folder, count):
 
 def _sources(data):
     streaming = data / "StreamingAssets"
-    for directory in ("", "Loading", "Splash", "Background", "Backgrounds", "Wallpapers", "Movies", "Video"):
-        yield from _files(streaming / directory, 48)
+    if game._dir(streaming):
+        for directory in ("", "Loading", "Splash", "Background", "Backgrounds", "Wallpapers", "Movies", "Video"):
+            yield from _files(streaming / directory, 48)
     for root, subdir in ((data / ".res", "BundleFiles"), (streaming / ".res", "")):
+        if not game._dir(root):
+            continue
         yield from _files(root, _SCAN_ENTRIES)
         for package in ("raw_base_package", "raw_streaming_package", "raw_nostreaming_package", "default_package"):
             yield from _files(root / package / subdir, _SCAN_ENTRIES)
@@ -362,7 +418,7 @@ def artwork(installation: dict, cache: Path) -> list[dict]:
             elif cache and ext in (".r", ".res", ".zip"):
                 for digest, row in _resource_rows(path, name, title, cache, budget, _MAX_ART - len(rows)):
                     rows.setdefault(digest, row)
-        except (OSError, ValueError, EOFError, struct.error, zipfile.BadZipFile):
+        except (OSError, ValueError, EOFError, struct.error, zipfile.BadZipFile, NotImplementedError):
             continue
         if len(rows) >= _MAX_ART:
             break

@@ -6,7 +6,9 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -72,6 +74,37 @@ def activate_existing(url):
             raise OSError("未能激活已有窗口。")
 
 
+def check_temp(path):
+    # On Windows, tempfile may treat a denied creation in an existing folder
+    # as a name collision and retry indefinitely. Make exactly one attempt.
+    probe = path / ("prelude-" + secrets.token_hex(12))
+    probe.mkdir()
+    try:
+        sample = probe / "write.tmp"
+        sample.touch(exist_ok=False)
+        sample.unlink()
+    finally:
+        probe.rmdir()
+
+
+def prepare_temp(directory):
+    """Keep a broken Windows temp path out of SQLite, WebView2 and child tools."""
+    if sys.platform != "win32":
+        return
+    for value in {os.environ.get("TMP"), os.environ.get("TEMP")}:
+        try:
+            if value and Path(value).is_absolute():
+                check_temp(Path(value))
+                continue
+        except (OSError, ValueError):
+            pass
+        fallback = directory / "Temp"
+        fallback.mkdir(exist_ok=True)
+        check_temp(fallback)
+        os.environ["TEMP"] = os.environ["TMP"] = tempfile.tempdir = str(fallback)
+        return
+
+
 def main():
     parser = argparse.ArgumentParser(description="星原序曲 · Promilia Prelude")
     parser.add_argument("--version", action="version", version=VERSION)
@@ -84,6 +117,7 @@ def main():
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     directory = args.data_dir.expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    prepare_temp(directory)
     logging.basicConfig(filename=directory / "prelude.log", encoding="utf-8", level=logging.WARNING,
                         format="%(asctime)s %(levelname)s %(message)s")
     port_file = directory / "instance.port"

@@ -473,9 +473,9 @@ function newsData(force = false) {
 function screenshots() {
   if (shotRequest) return shotRequest;
   shotRequest = api('screenshots').then(async rows => {
+    // The service orders by the original file timestamp, including sub-millisecond ties.
     const items = (Array.isArray(rows) ? rows : [])
-      .filter(shot => shot && shot.id !== undefined && shot.id !== null && String(shot.id) !== '')
-      .sort((a, b) => (dateValue(b.modified)?.getTime() || 0) - (dateValue(a.modified)?.getTime() || 0));
+      .filter(shot => shot && shot.id !== undefined && shot.id !== null && String(shot.id) !== '');
     const directoryIssue = items.length ? '' : (await readState(true))?.game?.issues?.screenshotDir;
     return { items, directoryIssue };
   }).finally(() => { shotRequest = null; });
@@ -741,17 +741,19 @@ function renderHome(host) {
   function syncPlay() {
     const game = state?.game;
     const lock = updates.launchLock();
-    statusText.textContent = lock || (!state ? '正在读取安装状态…' : state.running ? '游戏运行中' :
+    const message = lock || (!state ? '正在读取安装状态…' : state.running ? '游戏运行中' :
       game?.gameExe ? updates.homeStatus() : '尚未定位游戏');
+    if (statusText.textContent !== message) statusText.textContent = message;
     dot.classList.toggle('ready', !lock && Boolean(game?.gameExe || state?.running));
-    play.disabled = !state || Boolean(state.running || lock);
+    play.toggleAttribute('disabled', !state || Boolean(state.running || lock));
     const ready = Boolean(game?.gameExe);
     const actionIcon = ready || !state ? 'play' : 'locate';
     if (play.dataset.icon !== actionIcon) {
       play.firstElementChild.replaceWith(icon(actionIcon, 18));
       play.dataset.icon = actionIcon;
     }
-    play.lastElementChild.textContent = state?.running ? '游戏运行中' : starting ? '正在启动…' : ready || !state ? '启动游戏' : '定位游戏';
+    const label = state?.running ? '游戏运行中' : starting ? '正在启动…' : ready || !state ? '启动游戏' : '定位游戏';
+    if (play.lastElementChild.textContent !== label) play.lastElementChild.textContent = label;
   }
   const sync = () => {
     const accountId = state?.activeAccount?.id;
@@ -782,8 +784,12 @@ function renderHome(host) {
 }
 
 function renderSessions(host, rawSessions) {
-  const rows = (Array.isArray(rawSessions) ? rawSessions : []).filter(s => s && dateValue(s.start))
-    .sort((a, b) => dateValue(b.start) - dateValue(a.start)).slice(0, 4);
+  // Sessions already arrive newest first. Only parse the four rows the panel needs.
+  const rows = [];
+  for (const row of Array.isArray(rawSessions) ? rawSessions : []) {
+    if (row && dateValue(row.start)) rows.push(row);
+    if (rows.length === 4) break;
+  }
   host.hidden = !rows.length;
   if (!rows.length) return;
   const head = el('div', 'panel-heading');
@@ -907,7 +913,9 @@ function renderNews(host) {
   load(false);
 }
 
-function shotUrl(id) { return '/api/media/shot/' + encodeURIComponent(String(id)); }
+function shotUrl(id, thumbnail = false) {
+  return (thumbnail ? '/api/media/thumb/' : '/api/media/shot/') + encodeURIComponent(String(id));
+}
 
 function shotTile(items, index, compact = false) {
   const shot = items[index];
@@ -916,10 +924,10 @@ function shotTile(items, index, compact = false) {
   tile.setAttribute('aria-label', '查看大图：' + name);
   const imageBox = el('span', 'shot-image');
   const img = el('img');
-  img.src = shotUrl(shot.id);
   img.alt = '';
   img.loading = 'lazy';
   img.decoding = 'async';
+  img.src = shotUrl(shot.id, true);
   img.addEventListener('error', () => {
     const text = el('span', 'media-error', '图像读取失败');
     text.prepend(icon('shots', 19));
@@ -1049,7 +1057,8 @@ function renderShots(host) {
   const body = el('div', 'gallery-body');
   let photos = [];
   let directoryIssue;
-  let limit = 36;
+  const pageSize = 36;
+  let limit = pageSize;
   const draw = () => {
     const term = query.value.trim().toLocaleLowerCase();
     const matches = term ? photos.filter(s => String(s.name || '').toLocaleLowerCase().includes(term)) : photos;
@@ -1064,27 +1073,31 @@ function renderShots(host) {
       body.append(empty);
       return;
     }
-    let day;
-    let grid;
-    for (let i = 0; i < Math.min(limit, matches.length); i++) {
-      const modified = dateValue(matches[i].modified);
-      const label = modified ? localDay.format(modified) : '日期未知';
-      if (label !== day) {
-        day = label;
-        const section = el('section', 'shot-day');
-        grid = el('div', 'shot-grid');
-        section.append(el('h3', 'shot-day-title', label), grid);
-        body.append(section);
+    let rendered = 0, day, grid;
+    const more = button('显示更多截图', null, 'btn btn-outline load-more', () => {
+      limit += pageSize;
+      appendBatch()?.focus();
+    });
+    body.append(more);
+    appendBatch();
+    function appendBatch() {
+      let first;
+      while (rendered < limit && rendered < matches.length) {
+        const modified = dateValue(matches[rendered].modified);
+        const label = modified ? localDay.format(modified) : '日期未知';
+        if (label !== day) {
+          day = label;
+          const section = el('section', 'shot-day');
+          grid = el('div', 'shot-grid');
+          section.append(el('h3', 'shot-day-title', label), grid);
+          more.before(section);
+        }
+        const tile = shotTile(matches, rendered++);
+        grid.append(tile);
+        first ??= tile;
       }
-      grid.append(shotTile(matches, i));
-    }
-    if (matches.length > limit) {
-      const more = button('显示更多截图', null, 'btn btn-outline load-more', () => {
-        const previous = limit;
-        limit += 36; draw();
-        body.querySelectorAll('.shot-tile')[previous]?.focus();
-      });
-      body.append(more);
+      if (rendered === matches.length) more.remove();
+      return first;
     }
   };
   const load = async () => {
@@ -1102,7 +1115,7 @@ function renderShots(host) {
       if (host.isConnected) body.replaceChildren(note(errorText(error), 'error'));
     } finally { reload.removeAttribute('aria-busy'); }
   };
-  query.addEventListener('input', () => { limit = 36; draw(); });
+  query.addEventListener('input', () => { limit = pageSize; draw(); });
   panel.append(toolbar, find, body);
   host.append(panel);
   load();
