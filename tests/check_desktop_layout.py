@@ -56,10 +56,13 @@ def check(page, server):
     page.route("https://news.invalid/**", lambda route: route.fulfill(
         content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"/>'))
     page.set_default_timeout(10000)
+    # Navigation includes a cold browser start on hosted Windows runners. Each view
+    # below waits separately for its controls, and the home checks also wait for media.
+    page.set_default_navigation_timeout(30000)
     tabs = page.locator(".home-news-tab")
     for cached in (False, True):
         server.app.cached = cached
-        page.goto(server.url)
+        page.goto(server.url, wait_until="domcontentloaded")
         tabs.first.wait_for()
         page.evaluate("document.fonts.ready")
         for width, height in [(1264, 811), (1366, 768), (1280, 720), (960, 640), (1536, 826), (1920, 1040)]:
@@ -105,7 +108,7 @@ def check(page, server):
     server.app.shots = [dict(name=f"image-{i}.png", id=str(i)) for i in range(2)]
     page.route("**/api/media/**", lambda route: route.fulfill(
         content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"/>'))
-    page.goto(server.url + "/?album#shots")
+    page.goto(server.url + "/?album#shots", wait_until="domcontentloaded")
     page.locator(".shot-tile").first.click()
     for button, key, counter in [("next", "ArrowLeft", "1 / 2"), ("prev", "ArrowRight", "2 / 2")]:
         control = page.locator(".viewer-" + button)
@@ -118,7 +121,7 @@ def check(page, server):
     page.keyboard.press("Escape")
     page.locator(".viewer-dialog").wait_for(state="detached")
     server.app.sessions = [dict(start="2026-12-01T12:00:00", duration=300)] * 4
-    page.goto(server.url + "/?history")
+    page.goto(server.url + "/?history", wait_until="domcontentloaded")
     page.locator(".session-list").wait_for()
     for width, height in [(1264, 811), (820, 620), (390, 600)]:
         resize(page, width, height)
