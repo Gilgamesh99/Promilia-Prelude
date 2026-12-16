@@ -1,6 +1,7 @@
 """Exercise signing and the portable integrity boundary without a key, SDK or network."""
 
 import hashlib
+import io
 import os
 import subprocess
 import tempfile
@@ -21,11 +22,13 @@ TOOL = Path("Windows SDK/x64/signtool.exe")
 
 class SigningTests(unittest.TestCase):
     def test_unsigned_by_default(self):
-        with (patch.dict(os.environ, {}, clear=True), patch("builtins.print") as log,
+        sink = io.BytesIO()
+        with (io.TextIOWrapper(sink, encoding="cp1252", errors="strict") as log,
+              patch.dict(os.environ, {}, clear=True), patch("sys.stdout", log),
               patch("windows_signing._signtool") as find):
             self.assertIsNone(configured_signer())
             find.assert_not_called()
-            self.assertIn("未签名", log.call_args.args[0])
+            self.assertIn(b"unsigned", sink.getvalue())
 
     def test_incomplete_or_malformed_settings_abort_before_build(self):
         for env in ({"PRELUDE_SIGN_THUMBPRINT": THUMBPRINT}, {"PRELUDE_TIMESTAMP_URL": TIMESTAMP},

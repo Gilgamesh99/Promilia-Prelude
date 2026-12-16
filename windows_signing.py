@@ -39,7 +39,8 @@ def configured_signer() -> Signer | None:
     timestamp = os.getenv("PRELUDE_TIMESTAMP_URL", "").strip()
     store = os.getenv("PRELUDE_SIGN_STORE", "").strip()
     if not (thumbprint or timestamp or store):
-        print("未配置代码签名证书，本次 Windows 构建将生成未签名的程序。", flush=True)
+        # Redirected output on Windows can use a legacy code page, even on CI.
+        print("No code signing certificate configured. Windows executables will be unsigned.", flush=True)
         return None
     if not re.fullmatch(r"[A-F0-9]{40}", thumbprint):
         raise ValueError("PRELUDE_SIGN_THUMBPRINT 需指定 40 位十六进制证书指纹。")
