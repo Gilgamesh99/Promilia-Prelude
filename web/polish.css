@@ -27,34 +27,13 @@
 }
 @media (pointer: coarse) { .rail .nav-link { min-height: 44px; } }
 
-/* A narrow, continuous surface keeps the controls legible over light and dark artwork. */
-@media (forced-colors: none) {
-  body[data-page='home'][data-nav='compact'] .rail {
-    --shell-line: #ffffff26; --focus: #fff; --on-shell: white; --on-shell-muted: #f2f5ff;
-    --nav-hover: #ffffff20; --nav-press: #ffffff32;
-    border: 0; background: #1c2439; box-shadow: inset -1px 0 #ffffff12;
-  }
-  body[data-page='home'][data-nav='compact'] .rail :is(.ui-icon, .nav-link, .local-store) { color: #f2f5ff; }
-  body[data-page='home'][data-nav='compact'] .rail .nav-link { border-radius: 9px; box-shadow: none; }
-  body[data-page='home'][data-nav='compact'] .rail .nav-link:is(:hover, :focus-visible) { background: var(--nav-hover); }
-  body[data-page='home'][data-nav='compact'] .rail .nav-link[aria-current] { background: #ffffff29; }
-  body[data-page='home'][data-nav='compact'] .rail .nav-link[aria-current] .ui-icon { color: #fff1ce; }
-  body[data-page='home'][data-nav='compact'] .rail .nav-link[aria-current]::before { background: #ffe4aa; }
-}
-@media (forced-colors: none) and (not (prefers-contrast: more)) and (not (prefers-reduced-transparency: reduce)) {
-  html[data-effective-material='glass'] body[data-page='home'][data-nav='compact'] .rail {
-    background: linear-gradient(#121b32aa, #15203c99 45%, #0f172fba);
-  }
-}
-
 /* The launch menu opens above the split button. Round the two hits independently. */
 .launch-split { border-radius: 999px; }
 .hero-play { border-radius: 999px 0 0 999px; }
 .launch-options { border-radius: 0 999px 999px 0; }
 .launch-menu { border-radius: 13px; }
 .launch-menu [role='menuitem'] { border-radius: 8px; }
-.topbar #open-commands.quick-trigger, .topbar .icon-button { border-radius: 999px; }
-.topbar #open-commands.quick-trigger kbd { border-radius: 6px; }
+.header-meta :is(.quick-trigger, .icon-button) { border-radius: 999px; }
 
 @media (forced-colors: none) and (not (prefers-contrast: more)) {
   :root {
@@ -105,12 +84,11 @@
   .launch-menu { box-shadow: inset 0 1px var(--star-rim), 0 7px 22px var(--shadow); border-color: var(--star-line); }
   .launch-menu [role='menuitem']:is(:hover, :focus-visible) .ui-icon { color: var(--star-blue); }
 
-  .topbar #open-commands.quick-trigger kbd { background: var(--section-material); border-color: var(--star-line); }
-  .topbar :is(.account-switch, #open-commands.quick-trigger, #open-appearance) .ui-icon { color: var(--star-blue); }
-  .topbar #open-appearance[aria-expanded='true'], body[data-page='home'] .topbar #open-appearance[aria-expanded='true'] {
+  .header-meta :is(.account-switch, #open-commands.quick-trigger, #open-appearance) .ui-icon { color: var(--star-blue); }
+  .header-meta #open-appearance[aria-expanded='true'] {
     border-color: var(--accent-line); color: var(--star-blue); background: var(--accent-soft);
   }
-  .topbar :is(.account-switch, #open-commands.quick-trigger, .icon-button):hover:enabled { box-shadow: inset 0 1px var(--star-rim), 0 2px 8px var(--star-shade); }
+  .header-meta > :is(.account-switch, #open-commands.quick-trigger, .icon-button):hover:enabled { box-shadow: inset 0 1px var(--star-rim), 0 2px 8px var(--star-shade); }
 
   .view-news .category-tag {
     border-radius: 5px; padding-inline: 5px; color: var(--star-blue); background: var(--accent-soft); font-weight: 620;

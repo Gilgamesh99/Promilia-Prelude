@@ -235,15 +235,19 @@ class Application:
                 raise ValueError("截图已移动或删除，请刷新图库。")
             if action == "shot.export":
                 return {"saved": native.export_image(Path(file))}
-            native.reveal_image(Path(file))
-            return {}
+            return {"selected": native.reveal_image(Path(file))}
         if action == "folder.pick":
             return {"path": native.pick_folder(payload.get("initial"), payload.get("title"))}
         if action == "folder.open":
-            info = self.installation(self.store.settings())
-            folders = {"data": self.data_dir, "game": info.get("gameDir"), "launcher": info.get("launcherDir"),
-                       "screenshots": info.get("screenshotDir")}
-            native.open_folder(folders.get(payload.get("target")))
+            target = payload.get("target")
+            if target == "data":
+                native.open_folder(self.data_dir)
+            else:
+                keys = {"game": "gameDir", "launcher": "launcherDir", "screenshots": "screenshotDir"}
+                if not isinstance(target, str) or target not in keys:
+                    raise ValueError("请选择有效的目录。")
+                info = self.installation(self.store.settings())
+                native.open_folder(info.get(keys[target]))
             return {}
         if action == "external.open":
             native.open_external(payload.get("url"))

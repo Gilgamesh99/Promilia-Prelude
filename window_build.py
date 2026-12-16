@@ -131,6 +131,7 @@ def build_window(root: Path) -> Path:
             if stamp.read_bytes() == _signature(inputs, release).encode("ascii"):
                 return release
         compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        winmd = Path(os.environ["WINDIR"]) / "System32" / "WinMetadata"
         if not compiler.is_file():
             raise OSError("找不到 .NET Framework 4.x 的 64 位 C# 编译器。")
 
@@ -147,6 +148,9 @@ def build_window(root: Path) -> Path:
             subprocess.run([
                 str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
                 "/r:System.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll",
+                "/r:System.Runtime.dll", "/r:System.Runtime.InteropServices.WindowsRuntime.dll",
+                "/r:System.Threading.Tasks.dll", "/r:System.Collections.dll",
+                *(f"/r:{winmd / name}" for name in ("Windows.Foundation.winmd", "Windows.System.winmd", "Windows.Storage.winmd")),
                 f"/r:{stage / 'Microsoft.Web.WebView2.Core.dll'}",
                 f"/r:{stage / 'Microsoft.Web.WebView2.WinForms.dll'}",
                 f"/win32manifest:{manifest}", f"/win32icon:{icon}", f"/out:{stage / EXE_NAME}", str(source),

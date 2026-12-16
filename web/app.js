@@ -70,13 +70,19 @@ function note(text, type = 'info') {
 function notify(message, type = 'success') {
   if (!message) return;
   const kind = ['success', 'error', 'info'].includes(type) ? type : 'info';
+  const stack = byId('toasts');
+  if (kind === 'error') {
+    const repeated = [...stack.querySelectorAll('.toast-error [role=alert]')].find(item => item.textContent === message);
+    if (repeated) return repeated.closest('.toast');
+  }
   const toast = el('div', 'toast toast-' + kind);
   const text = el('span', '', message);
   text.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   toast.append(icon(kind === 'error' ? 'warning' : kind === 'success' ? 'check' : 'info', 19), text,
     iconButton('关闭提示', 'close', () => toast.remove(), 'toast-close'));
-  byId('toasts').append(toast);
+  stack.append(toast);
   if (kind !== 'error') window.setTimeout(() => toast.remove(), 5200);
+  return toast;
 }
 
 function errorText(error) {
@@ -179,11 +185,15 @@ function applyAppearance(value) {
 function changeAppearance(change) {
   const revision = ++appearanceRevision;
   pendingAppearance++;
-  applyAppearance(change);
+  const paint = () => applyAppearance(change);
+  const blend = document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const applied = blend ? document.startViewTransition(paint).updateCallbackDone : paint();
   // A rapid sequence of clicks must reach SQLite in the order the player made them.
   appearanceWrites = appearanceWrites.then(async () => {
-    try { savedAppearance = await api('appearance.set', change); }
-    catch (error) { notify(errorText(error), 'error'); }
+    try {
+      await applied;
+      savedAppearance = await api('appearance.set', change);
+    } catch (error) { notify(errorText(error), 'error'); }
     finally {
       pendingAppearance--;
       if (revision === appearanceRevision) applyAppearance(savedAppearance);
@@ -195,7 +205,6 @@ function updateChrome() {
   const account = accountName(state?.activeAccount);
   const switcher = byId('account-switch');
   switcher.setAttribute('aria-label', account ? '当前账号：' + account : '管理账号');
-  if (currentPage !== 'home') switcher.title = switcher.getAttribute('aria-label');
   switcher.replaceChildren(icon('user', 18));
   switcher.append(el('span', 'header-account-name', account || '管理账号'));
   byId('app-version').textContent = state?.version ? 'v' + String(state.version).replace(/^v/i, '') : '数据目录';
@@ -267,8 +276,13 @@ function showDrawer(open, returnFocus = true) {
   byId('nav-scrim').hidden = !shown;
   if (shown) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
   else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
-  byId('canvas').inert = shown;
+  for (const surface of document.querySelectorAll('.canvas, .window-frame')) surface.inert = shown;
   if (returnFocus) byId('toggle-rail').focus({preventScroll: true});
+}
+
+function scrollToTop() {
+  byId('canvas').scrollTop = 0;
+  window.scrollTo({top: 0});
 }
 
 function navigate(page) {
@@ -293,7 +307,7 @@ function commandEntries() {
     run() {
       if (currentPage !== id) { navigate(id); return; }
       byId('page-title').focus({preventScroll: true});
-      window.scrollTo({top: 0});
+      scrollToTop();
     }
   }));
   return routes.concat([
@@ -328,16 +342,32 @@ function setupWindowFrame() {
   action('close', '关闭窗口');
   frame.hidden = true;
   frame.append(controls);
-  document.querySelector('.topbar').append(frame);
+  byId('canvas').before(frame);
   host.addEventListener('message', ({data}) => {
     if (!['frame:active', 'frame:maximized', 'frame:normal'].includes(data)) return;
     frame.hidden = data === 'frame:normal';
+    document.documentElement.classList.toggle('custom-frame', !frame.hidden);
     const maximized = data === 'frame:maximized';
     toggle.classList.toggle('maximized', maximized);
     toggle.title = maximized ? '还原' : '最大化';
     toggle.setAttribute('aria-label', toggle.title);
   });
   host.postMessage('frame:ready');
+}
+
+let directoryError;
+async function openDirectory(target) {
+  try {
+    await api('folder.open', {target});
+    if (directoryError?.target === target) {
+      directoryError.toast.remove();
+      directoryError = null;
+    }
+  } catch (error) {
+    const toast = notify(errorText(error), 'error');
+    if (directoryError && directoryError.toast !== toast) directoryError.toast.remove();
+    directoryError = {target, toast};
+  }
 }
 
 function buildChrome() {
@@ -432,10 +462,10 @@ function buildChrome() {
   document.querySelector('.skip-link').addEventListener('click', event => {
     event.preventDefault();
     byId('main').focus();
-    window.scrollTo({ top: 0 });
+    scrollToTop();
   });
   const dataButton = byId('open-data');
-  dataButton.addEventListener('click', () => busy(dataButton, () => api('folder.open', { target: 'data' })));
+  dataButton.addEventListener('click', () => busy(dataButton, () => openDirectory('data')));
   byId('account-switch').addEventListener('click', () => navigate('accounts'));
   showDrawer(false, false);
   updateChrome();
@@ -446,21 +476,11 @@ function renderPage(focus = true) {
   const previous = currentPage;
   currentPage = Object.prototype.hasOwnProperty.call(pages, route) ? route : 'home';
   document.body.dataset.page = currentPage;
-  const actions = document.querySelector('.header-meta');
-  const home = currentPage === 'home';
-  if (home) byId('navigation').before(actions);
-  else document.querySelector('.topbar').append(actions);
-  for (const control of actions.querySelectorAll(':scope > button[aria-label]')) {
-    if (home) control.removeAttribute('title');
-    else control.title = control.getAttribute('aria-label');
-  }
   if (currentPage !== 'settings') pendingSettingsFocus = '';
   updateVisibleState = null;
   updates.detach();
   const host = el('div', 'view view-' + currentPage);
   if (focus && previous !== currentPage) {
-    const order = Object.keys(pages);
-    host.dataset.direction = order.indexOf(currentPage) < order.indexOf(previous) ? 'back' : 'forward';
     host.classList.add('page-enter');
   }
   byId('home-stage').replaceChildren();
@@ -472,7 +492,7 @@ function renderPage(focus = true) {
     else link.removeAttribute('aria-current');
   }
   showDrawer(false, false);
-  if (focus) { byId('page-title').focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
+  if (focus) { byId('page-title').focus({ preventScroll: true }); scrollToTop(); }
   try {
     if (currentPage === 'home') renderHome(host);
     else if (currentPage === 'news') renderNews(host);
@@ -577,7 +597,7 @@ function launchSplit(play) {
   });
   const folder = button('打开游戏目录', 'folder', '', () => {
     closeMenu(true);
-    if (state?.game?.gameDir) busy(folder, () => api('folder.open', {target: 'game'}));
+    if (state?.game?.gameDir) busy(folder, () => openDirectory('game'));
     else gamePathFocus('gameDir');
   });
   const versions = button('游戏版本管理', 'download', '', () => {
@@ -905,6 +925,7 @@ function openViewer(items, start, label) {
       update('');
       const saved = await api(action, { id });
       if (action === 'shot.export' && saved?.saved) update('原图已保存。');
+      if (action === 'shot.reveal' && saved?.selected === false) update('已打开所在目录，未能自动选中图片。');
     }, message => update(message, true));
   };
   const reveal = button('在文件夹中显示', 'folder', 'btn viewer-action', () => fileAction(reveal, 'shot.reveal'));
@@ -959,7 +980,7 @@ function renderShots(host) {
     if (state && !state.game?.screenshotDir) {
       gamePathFocus('screenshotDir'); notify('请选择截图目录。', 'info'); return;
     }
-    await api('folder.open', { target: 'screenshots' });
+    await openDirectory('screenshots');
   }));
   const reload = button('刷新', 'refresh', 'btn btn-outline', () => busy(reload, load));
   buttons.append(open, reload);
@@ -1217,7 +1238,7 @@ function setupAppearanceFlyout(trigger) {
     const abort = new AbortController();
     function place() {
       const box = trigger.getBoundingClientRect();
-      if (box.bottom <= 0 || box.top >= innerHeight) { leave(false); return; }
+      if (!box.width || box.bottom <= 0 || box.top >= innerHeight) { leave(false); return; }
       const margin = 12;
       const right = document.documentElement.clientWidth - margin;
       panel.style.left = Math.max(margin, Math.min(box.right, right) - panel.offsetWidth) + 'px';
@@ -1290,7 +1311,7 @@ function renderSettings(host) {
     const head = el('div', 'path-row-head');
     const label = el('label', 'path-label', field.name);
     label.htmlFor = 'path-' + field.key;
-    const open = iconButton('打开' + field.name, 'external', () => busy(open, () => api('folder.open', { target: field.target }), showFailure), 'path-open');
+    const open = iconButton('打开' + field.name, 'external', () => busy(open, () => openDirectory(field.target)), 'path-open');
     head.append(label, open);
     const controls = el('div', 'path-controls');
     const input = el('input', 'path-input');
@@ -1326,7 +1347,7 @@ function renderSettings(host) {
   const dataRow = el('div', 'storage-row');
   const dataLabel = el('span', 'storage-label', '数据目录');
   const dataPath = el('code', 'storage-path');
-  const openData = button('打开文件夹', 'folder', 'btn btn-outline', () => busy(openData, () => api('folder.open', { target: 'data' })));
+  const openData = button('打开文件夹', 'folder', 'btn btn-outline', () => busy(openData, () => openDirectory('data')));
   dataRow.append(dataLabel, dataPath, openData);
   const backupResult = el('div', 'backup-result');
   const backupError = message => backupResult.replaceChildren(note(message, 'error'));

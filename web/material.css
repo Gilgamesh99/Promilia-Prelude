@@ -109,19 +109,16 @@ html[data-theme='dark'] { --rail-tint: 72%; --rail-midpoint: 69%; }
 .window-scene[data-ready='true'] #ambient-art, #ambient-art[data-ready='true'] { display: block; }
 .window-scene::after {
   content: ''; position: absolute; inset: 0;
-  background: linear-gradient(151deg, color-mix(in srgb, var(--paper) 16%, transparent),
+  background: var(--workspace-material), linear-gradient(151deg, color-mix(in srgb, var(--paper) 16%, transparent),
     color-mix(in srgb, var(--paper) 7%, transparent) 37%, color-mix(in srgb, var(--paper) 30%, transparent));
 }
 .app-shell { background: transparent; }
 .canvas { min-height: 100vh; min-height: 100dvh; }
-body:not([data-page='home'], .viewing-wallpaper) .canvas {
-  position: relative; background: var(--workspace-material);
-}
 
 .rail {
-  border-color: var(--shell-line); background: var(--rail-material);
+  border: 0; background: var(--rail-material);
   -webkit-backdrop-filter: var(--rail-frost); backdrop-filter: var(--rail-frost);
-  box-shadow: inset -1px 0 var(--edge-light);
+  box-shadow: inset -1px 0 var(--edge-light), 3px 0 18px color-mix(in srgb, var(--shadow) 36%, transparent);
 }
 .brand-type strong { letter-spacing: .05em; }
 .brand-type small { font-weight: 510; }

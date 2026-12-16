@@ -100,7 +100,7 @@ internal sealed class PreludeWindow : Form
 
     private const int WmSize = 0x0005, WmNcCalcSize = 0x0083, WmSysCommand = 0x0112;
     private const int ScClose = 0xf060, ScMinimize = 0xf020, ScMaximize = 0xf030, ScRestore = 0xf120;
-    private bool regionsAvailable, homeRequested, immersive, lastMaximized, restoreImmersive;
+    private bool regionsAvailable, frameRequested, immersive, lastMaximized, restoreImmersive;
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, int flags);
@@ -108,10 +108,11 @@ internal sealed class PreludeWindow : Form
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr hwnd);
 
-    private bool IsHome(string url)
+    private bool IsDesktopDocument(string url)
     {
+        // All pages are fragments of the same trusted launcher document.
         return address.PathAndQuery == "/?window=desktop" && address.Fragment.Length == 0 &&
-               (url == address.AbsoluteUri || url == address.AbsoluteUri + "#home");
+               (url == address.AbsoluteUri || (url != null && url.StartsWith(address.AbsoluteUri + "#", StringComparison.Ordinal)));
     }
 
     private void SendFrameState()
@@ -124,7 +125,7 @@ internal sealed class PreludeWindow : Form
 
     private void SetImmersive(bool requested)
     {
-        homeRequested = requested;
+        frameRequested = requested;
         bool active = requested && regionsAvailable && !SystemInformation.HighContrast;
         if (immersive == active || !IsHandleCreated || closing) return;
         immersive = active;
@@ -144,7 +145,7 @@ internal sealed class PreludeWindow : Form
             else if (json == "\"frame:toggle\"") command = IsZoomed(Handle) ? ScRestore : ScMaximize;
             else return;
             BeginInvoke((MethodInvoker)delegate {
-                if (immersive && !closing && IsHandleCreated && IsHome(browser.CoreWebView2.Source))
+                if (immersive && !closing && IsHandleCreated && IsDesktopDocument(browser.CoreWebView2.Source))
                     SendMessage(Handle, WmSysCommand, new IntPtr(command), IntPtr.Zero);
             });
         }
@@ -334,7 +335,7 @@ internal sealed class PreludeWindow : Form
     private void RefreshSystemAppearance()
     {
         if (browser == null || closing || IsDisposed) return;
-        if (homeRequested) SetImmersive(true);
+        if (frameRequested) SetImmersive(true);
         windowsSolid = SystemInformation.HighContrast || !PersonalizationEnabled("EnableTransparency");
         ApplyAppearance();
         if (sentWindowsSolid.HasValue) SendSystemMaterial(browser.CoreWebView2);
@@ -422,13 +423,6 @@ internal sealed class PreludeWindow : Form
             }
             catch (NotImplementedException) { }
             catch (COMException) { }
-            // A hashchange can post a message before WebView2 updates Source. Let the host
-            // track routes after the document has installed its window controls.
-            bool frameReady = false;
-            core.SourceChanged += (s, e) => {
-                if (e.IsNewDocument) frameReady = false;
-                SetImmersive(frameReady && IsHome(core.Source));
-            };
             // This event belongs to the top-level WebView. Ignore messages from superseded documents.
             core.WebMessageReceived += (s, e) => {
                 Uri current;
@@ -438,12 +432,9 @@ internal sealed class PreludeWindow : Form
                 if (json.Length > 25) return;
                 if (json.StartsWith("\"frame:", StringComparison.Ordinal))
                 {
-                    if (json == "\"frame:ready\"")
-                    {
-                        frameReady = true;
-                        SetImmersive(IsHome(core.Source));
-                    }
-                    else if (IsHome(e.Source) && IsHome(core.Source)) HandleFrameMessage(json);
+                    if (!IsDesktopDocument(e.Source) || !IsDesktopDocument(core.Source)) return;
+                    if (json == "\"frame:ready\"") SetImmersive(true);
+                    else HandleFrameMessage(json);
                     return;
                 }
                 Match match = AppearanceMessage.Match(json);
@@ -467,7 +458,7 @@ internal sealed class PreludeWindow : Form
                 if (IsLocalPage(e.Uri))
                 {
                     currentNavigation = e.NavigationId;
-                    acceptsAppearance = frameReady = false;
+                    acceptsAppearance = false;
                     SetImmersive(false);
                     sentWindowsSolid = null;
                     return;
@@ -514,6 +505,45 @@ internal sealed class PreludeWindow : Form
         }
     }
 
+    // In this short-lived helper, wait for Windows to accept the folder request.
+    // The parent enforces a timeout without blocking the WebView UI thread.
+    private static T AwaitShell<T>(Windows.Foundation.IAsyncOperation<T> operation)
+    {
+        using (var completed = new System.Threading.ManualResetEvent(false))
+        {
+            operation.Completed = (sender, status) => completed.Set();
+            completed.WaitOne();
+            return operation.GetResults();
+        }
+    }
+
+    private static int ShowInExplorer(string path, bool selectFile)
+    {
+        try
+        {
+            if (!Path.IsPathRooted(path)) return 2;
+            path = Path.GetFullPath(path);
+            if (selectFile)
+            {
+                if (!File.Exists(path)) return 2;
+                string folder = Path.GetDirectoryName(path);
+                // Some Windows profiles permit opening a folder but not acquiring a StorageFile.
+                try
+                {
+                    var options = new Windows.System.FolderLauncherOptions();
+                    options.ItemsToSelect.Add(AwaitShell(Windows.Storage.StorageFile.GetFileFromPathAsync(path)));
+                    if (AwaitShell(Windows.System.Launcher.LaunchFolderPathAsync(folder, options))) return 0;
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (COMException) { }
+                path = folder;
+            }
+            if (!Directory.Exists(path) || !AwaitShell(Windows.System.Launcher.LaunchFolderPathAsync(path))) return 2;
+            return selectFile ? 3 : 0; // Folder opened without selecting the image.
+        }
+        catch (Exception) { return 2; }
+    }
+
     private static int PickPath(string[] args)
     {
         try
@@ -548,6 +578,8 @@ internal sealed class PreludeWindow : Form
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && (args[0] == "--open-folder" || args[0] == "--select-file"))
+            return ShowInExplorer(args[1], args[0] == "--select-file");
         if (args.Length == 3 && (args[0] == "--folder" || args[0] == "--save")) return PickPath(args);
         Uri local;
         if ((args.Length != 2 && args.Length != 3) || !Uri.TryCreate(args[0], UriKind.Absolute, out local) ||

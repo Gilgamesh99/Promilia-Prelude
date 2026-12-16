@@ -205,6 +205,46 @@ class DesktopTest(unittest.TestCase):
             refreshed = self.app.handle("installation.check", {})
             self.assertTrue(next(row["available"] for row in refreshed["items"] if row["path"] == cache["path"]))
 
+    def test_data_folder_does_not_depend_on_game_discovery(self):
+        with patch.object(self.app, "installation") as locate, patch("native.open_folder") as show:
+            self.assertEqual(self.app.handle("folder.open", {"target": "data"}), {})
+            show.assert_called_once_with(self.app.data_dir)
+            for target in ("unknown", str(self.root), ["data"], None):
+                with self.assertRaises(ValueError):
+                    self.app.handle("folder.open", {"target": target})
+            locate.assert_not_called()
+            show.assert_called_once()
+            locate.return_value = {"gameDir": "game", "launcherDir": "launcher", "screenshotDir": "shots"}
+            for target, value in (("game", "game"), ("launcher", "launcher"), ("screenshots", "shots")):
+                self.app.handle("folder.open", {"target": target})
+                show.assert_called_with(value)
+
+    def test_windows_folder_activation_and_image_selection(self):
+        host = self.root / "window.exe"
+        host.touch()
+        photo = self.root / "旅行 纪念.png"
+        photo.touch()
+        with (patch("native.sys.platform", "win32"), patch("native.window_host", return_value=host),
+              patch("native.subprocess.run") as run, patch("game.media_path", return_value=photo)):
+            run.return_value.returncode = 0
+            self.app.handle("folder.open", {"target": "data"})
+            self.assertEqual(run.call_args.args[0], [str(host), "--open-folder", str(self.root.resolve())])
+            self.assertGreater(run.call_args.kwargs["timeout"], 0)
+            for code, selected in ((0, True), (3, False)):
+                run.return_value.returncode = code
+                self.assertEqual(self.app.handle("shot.reveal", {"id": "photo"}), {"selected": selected})
+                self.assertEqual(run.call_args.args[0], [str(host), "--select-file", str(photo.resolve())])
+            with self.assertRaises(OSError):
+                native.open_folder(self.root)
+            run.return_value.returncode = 2
+            with self.assertRaisesRegex(OSError, "文件资源管理器"):
+                native.open_folder(self.root)
+            run.side_effect = subprocess.TimeoutExpired("host", 10)
+            with self.assertRaisesRegex(OSError, "未响应"):
+                native.open_folder(self.root)
+            with self.assertRaisesRegex(ValueError, "尚未找到"):
+                native.open_folder(self.root / "missing")
+
     def test_shot_export_preserves_bytes_and_handles_cancel(self):
         shot = self.root / "photo.png"
         copy = self.root / "原图.png"

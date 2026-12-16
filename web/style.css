@@ -180,8 +180,17 @@ body[data-nav='compact'] { --rail-width: var(--icon-rail); }
 #page-content { container: workspace / inline-size; }
 .main:focus-visible { outline-offset: -3px; }
 .topbar, .page-heading, .header-meta, .account-switch, .icon-button { display: flex; align-items: center; }
-.topbar { justify-content: space-between; gap: 14px; min-height: var(--header-height); color: var(--ink); }
-body:not([data-page='home']) .topbar { margin-bottom: clamp(16px, 1.7vw, 28px); border-bottom: 1px solid var(--line); }
+.topbar { min-height: var(--header-height); color: var(--ink); }
+body:not([data-page='home']) .topbar { padding-top: 12px; margin-bottom: clamp(8px, 1.2vw, 20px); }
+/* Keep the scrollbar below the window controls so their hit targets never move. */
+.custom-frame { --caption-height: 32px; }
+.custom-frame body:not([data-page='home']) .canvas {
+  margin-top: var(--caption-height); min-height: 0; height: calc(100vh - var(--caption-height));
+  height: calc(100dvh - var(--caption-height)); overflow-y: auto; scroll-padding-block: 24px;
+}
+.custom-frame body:not([data-page='home']) .topbar {
+  min-height: calc(var(--header-height) - var(--caption-height)); padding-block: 0 6px;
+}
 body[data-page='home'] .canvas { grid-column: 1 / -1; grid-row: 1; }
 body[data-page='home'] .rail { grid-column: 1; grid-row: 1; }
 body[data-page='home'] .main { padding: 0; isolation: isolate; }
@@ -197,25 +206,38 @@ body[data-page='home'] .topbar {
 .rail #open-commands.quick-trigger span, .rail #open-commands.quick-trigger kbd { display: none; }
 
 /* Only an embedded window with native non-client regions can activate this strip. */
-body:not([data-page='home']) .window-frame { display: none; }
 .window-frame {
-  display: flex; flex: 1; justify-content: end; align-self: start; height: 46px;
-  pointer-events: auto; app-region: drag;
+  position: fixed; z-index: 12; inset: 0 0 auto var(--rail-width); height: var(--caption-height);
+  display: flex; justify-content: end; color: var(--ink); app-region: drag;
 }
-.drawer-open .window-frame, body:has(dialog[open]) .window-frame { app-region: no-drag; }
+body:has(dialog[open], #appearance-flyout) .window-frame, .drawer-open .window-frame { app-region: no-drag; }
+/* The mask follows the scroll position. At either end the corresponding edge is fully visible. */
+@supports (animation-timeline: scroll(self)) {
+  @media (forced-colors: none) and (prefers-reduced-motion: no-preference) {
+    .custom-frame body:not([data-page='home']) .canvas {
+      mask-size: 100% calc(100% + 24px); mask-repeat: no-repeat;
+      animation: scroll-edges linear both; animation-timeline: scroll(self);
+    }
+  }
+  @keyframes scroll-edges {
+    from, to { mask-image: linear-gradient(transparent, black 24px, black calc(100% - 24px), transparent); }
+    from { mask-position: bottom; }
+    to { mask-position: top; }
+  }
+}
 .frame-controls { display: flex; align-self: start; app-region: no-drag; }
 .frame-controls button {
-  display: grid; place-items: center; width: clamp(35px, 5vw, 46px); height: 32px; padding: 0; border: 0;
-  cursor: default; color: white; background: transparent; font: 10px 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; text-shadow: 0 1px 3px #000, 0 0 6px #14213a;
+  display: grid; place-items: center; width: clamp(35px, 5vw, 46px); height: var(--caption-height); padding: 0; border: 0;
+  cursor: default; background: transparent; font: 10px 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+  transition: background-color 145ms, color 145ms;
 }
-.frame-controls button:hover { background: #fff3; }
-.frame-controls .frame-close:hover { background: #c42b1c; }
+.frame-controls button:hover { background: var(--nav-press); }
+.frame-controls .frame-close:hover { background: #c42b1c; color: white; }
 .frame-controls button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
 .frame-minimize::before { content: '\e921'; }
 .frame-toggle::before { content: '\e922'; }
 .frame-toggle.maximized::before { content: '\e923'; }
 .frame-close::before { content: '\e8bb'; }
-body[data-page='home'] .toast-stack { inset: 15% var(--home-edge) auto auto; }
 body[data-page='home'] .topbar h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #service-error:not([hidden]) { position: relative; }
 body[data-page='home'] #service-error:not([hidden]) { z-index: 3; margin: 0; padding: var(--header-height) var(--gutter) 0 calc(var(--rail-width) + var(--gutter)); }
@@ -223,7 +245,7 @@ body[data-page='home'] #page-content { position: relative; }
 .page-heading { min-width: 0; gap: 10px; }
 .topbar h1 { font: 600 clamp(26px, 2.35vw, 36px)/1.28 var(--font-display); letter-spacing: .035em; overflow-wrap: anywhere; }
 .topbar h1:focus-visible { outline: 0; text-decoration: underline 3px var(--focus); text-decoration-skip-ink: none; text-underline-offset: .19em; }
-.header-meta { justify-content: flex-end; min-width: 0; flex: 0 1 auto; gap: clamp(6px, .8vw, 12px); }
+.header-meta { min-width: 0; }
 .account-switch, .icon-button { justify-content: center; min-width: 36px; min-height: 36px; border: 1px solid var(--line); border-radius: var(--control-radius); color: var(--ink); background: var(--panel); transition: background-color 110ms, border-color 110ms, color 110ms, translate 100ms; }
 .icon-button { flex: none; padding: 6px; }
 .account-switch { gap: 7px; min-width: 0; padding: 6px 12px; border-radius: 999px; border-color: transparent; background: var(--soft); }
@@ -233,9 +255,12 @@ body[data-page='home'] #page-content { position: relative; }
 .account-switch:active:enabled, .icon-button:active:enabled { translate: 0 1px; }
 .icon-button:disabled { opacity: .5; }
 .service-error:not([hidden]) { margin-bottom: 16px; }
-.view.page-enter { --enter-offset: 7px; animation: page-enter 180ms var(--ease-out); }
-.view.page-enter[data-direction='back'] { --enter-offset: -7px; }
-@keyframes page-enter { from { opacity: .52; transform: translateX(var(--enter-offset)); } to { opacity: 1; transform: none; } }
+.view.page-enter, #home-stage > .hero, .appearance-flyout, .nav-scrim,
+body:not([data-page='home']) .page-heading, [data-nav='expanded'] .rail :is(.brand, .nav-link > span, .header-meta, .local-copy) {
+  animation: page-enter 220ms var(--ease-out);
+}
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 200ms; animation-timing-function: ease-in-out; }
+@keyframes page-enter { from { opacity: 0; } to { opacity: 1; } }
 
 /* Common sections and account history */
 .panel-heading, .section-toolbar, .toolbar-title, .button-row { display: flex; align-items: center; }
@@ -410,7 +435,10 @@ dialog::backdrop, .dialog-shade { background: var(--scrim); }
 .viewer-result { flex: 1 1 58px; overflow-wrap: anywhere; }
 .viewer-result:empty { display: none; }
 .viewer-result.is-error { color: var(--danger); }
-.toast-stack { position: fixed; z-index: 21; inset: auto 16px 16px auto; display: grid; justify-items: end; gap: 7px; max-width: min(440px, calc(100vw - 20px)); max-height: 43vh; padding: 4px; overflow-y: auto; pointer-events: none; }
+.toast-stack {
+  position: fixed; z-index: 21; inset: clamp(48px, 9vh, 96px) var(--home-edge) auto auto; display: grid; justify-items: end; gap: 7px;
+  max-width: min(440px, calc(100vw - var(--icon-rail) - 20px)); max-height: 43vh; padding: 4px; overflow-y: auto; pointer-events: none;
+}
 .toast { display: flex; align-items: center; gap: 9px; max-width: 100%; padding: 8px 8px 8px 12px; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 4px 16px var(--shadow); color: var(--ink); background: var(--panel); pointer-events: auto; animation: surface-in 130ms var(--ease-out); }
 .toast-success > .ui-icon { color: var(--accent); }
 .toast-error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
@@ -444,23 +472,17 @@ dialog::backdrop, .dialog-shade { background: var(--scrim); }
   .nav-link { min-height: 44px; }
   .nav-group:nth-child(2) { margin-top: 21px; }
   .rail-footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .topbar { gap: 8px; }
   .topbar h1 { font-size: clamp(23px, 4.7vw, 29px); }
   .account-switch { gap: 5px; padding-inline: 8px; }
   .header-account-name { max-width: min(11em, 25vw); font-size: 12px; }
   .section-toolbar { gap: 10px; }
   .btn { min-height: 39px; }
-  .toast-stack { inset-inline-end: 6px; inset-block-end: max(6px, env(safe-area-inset-bottom)); }
   .viewer-head, .viewer-footer { gap: 7px; padding: 9px; }
 }
 @media (max-width: 525px) {
-  .topbar .header-account-name { display: none; }
-  .topbar .account-switch { width: 36px; }
-  .topbar .header-meta { gap: 3px; }
   .topbar h1 { font-size: clamp(17px, 5.1vw, 23px); }
 }
 @media (max-width: 370px) {
-  .page-heading { gap: 3px; }
   .account-switch .ui-icon { width: 14px; height: 14px; }
   .header-account-name { max-width: 5.5em; }
 }

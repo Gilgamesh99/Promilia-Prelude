@@ -19,6 +19,7 @@ class DesktopFixture:
         self.appearance = dict(theme="light", rail="compact", material="glass")
         self.store = SimpleNamespace(appearance=self.appearance.copy)
 
+    deny_folder = False
     cached = False
     sessions = []
     shots = []
@@ -27,6 +28,12 @@ class DesktopFixture:
 
     def handle(self, action, payload):
         self.calls.append(action)
+        if action == "folder.open":
+            if payload.get("target") != "data":
+                raise ValueError("意外的目录请求。")
+            if self.deny_folder:
+                raise PermissionError("无法打开文件资源管理器。")
+            return {}
         if action == "appearance.set":
             self.appearance.update(payload)
             return self.appearance.copy()
@@ -89,6 +96,88 @@ def check_cover(page, width, height):
     with Image.open(BytesIO(page.screenshot())) as shot:
         for x in (width // 3, width - 5):
             assert shot.getpixel((x, 3))[:3] == (34, 102, 170), (width, height, x, shot.getpixel((x, 3)))
+
+
+def check_frame(page, server):
+    # Replay only the window handshake. Ordinary browser tabs must not show these controls.
+    assert page.locator(".window-frame").count() == 0
+    page.add_init_script("""(() => {
+        const bridge = new EventTarget();
+        bridge.postMessage = data => {
+            if (data === "frame:ready") {
+                bridge.dispatchEvent(new MessageEvent("message", {data: "frame:active"}));
+                bridge.dispatchEvent(new MessageEvent("message", {data: "system-material:glass"}));
+            }
+        };
+        window.chrome.webview = bridge;
+    })()""")
+    resize(page, 1264, 838)
+    page.goto(server.url + "/?window=desktop", wait_until="domcontentloaded")
+    page.locator(".frame-close").wait_for()
+    page.locator("#wallpaper img.is-current").wait_for()
+    page.locator("#toggle-rail[aria-expanded=false]").wait_for()
+    colors = []
+    for theme in ("light", "dark"):
+        if theme == "dark":
+            page.locator("#toggle-rail").click()
+            page.locator("#open-appearance").click()
+            page.locator("#appearance-flyout button[data-mode=dark]").click()
+            page.keyboard.press("Escape")
+            page.locator("#toggle-rail").click()
+        page.locator(f"html[data-theme={theme}] body[data-nav=compact]").wait_for()
+        # A solid blue wallpaper reveals masks clipped at the edges of their CSS boxes.
+        with Image.open(BytesIO(page.screenshot())) as shot:
+            w, h = shot.size
+            assert shot.getpixel((w // 2, h // 2))[:3] == (34, 102, 170)
+            for points in ([(x, 36) for x in range(w // 2, w - 1)],
+                           [(w - 6, y) for y in range(34, h // 2)],
+                           [(w // 2, y) for y in range(h // 2, h)]):
+                samples = [shot.getpixel(p)[:3] for p in points]
+                assert max(abs(a - b) for a, b in zip(samples[0], samples[-1])) > 40
+                assert max(abs(a - b) for left, right in zip(samples, samples[1:]) for a, b in zip(left, right)) < 8
+        base = None
+        for route in ("home", "shots", "news", "accounts", "home"):
+            page.locator(f"a.nav-link[data-page={route}]").click()
+            page.locator(f"body[data-page={route}]").wait_for()
+            assert page.locator("#sidebar .header-meta").count() == 1
+            assert page.locator(".frame-controls").is_visible()
+            if route == "news":
+                page.locator(".news-list .article-row").last.wait_for()
+                page.keyboard.press("PageDown")
+                page.wait_for_function("() => document.querySelector('#canvas').scrollTop > 0")
+                assert page.evaluate("document.querySelector('#canvas').scrollTop > 0 && window.scrollY === 0")
+            else:
+                assert page.locator("#canvas").evaluate("e => e.scrollTop === 0")
+            style = page.evaluate("""() => {
+                const close = document.querySelector(".frame-close");
+                const r = close.getBoundingClientRect();
+                const rail = getComputedStyle(document.querySelector("#sidebar"));
+                return [rail.background, rail.color, getComputedStyle(close).color, r.y,
+                        innerWidth - r.right];
+            }""")
+            assert style[-2:] == [0, 0]
+            if base is None:
+                base = style
+            assert style == base, (route, theme, style, base)
+        colors.append(base[1])
+    assert colors[0] != colors[1]
+    resize(page, 390, 740)
+    page.locator("#toggle-rail").click()
+    assert page.locator(".window-frame").evaluate("el => el.inert")
+    page.keyboard.press("Escape")
+    assert not page.locator(".window-frame").evaluate("el => el.inert")
+    resize(page, 1264, 838)
+    server.app.deny_folder = True
+    for route in ("home", "shots", "home"):
+        page.locator(f"a.nav-link[data-page={route}]").click()
+        page.locator(f"body[data-page={route}]").wait_for()
+        page.locator("#open-data").click()
+        page.locator("#open-data:not([aria-busy])").wait_for()
+        assert page.locator(".toast-error").count() == 1
+    server.app.deny_folder = False
+    page.locator("#open-data").click()
+    page.locator(".toast-error").wait_for(state="detached")
+    assert server.app.calls.count("folder.open") == 4
 
 
 def check(page, server):
@@ -253,6 +342,7 @@ def check(page, server):
         assert page.locator(".session-list li").count() == 4
         assert page.evaluate("""() => document.querySelector('.session-list')
             .getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth""")
+    check_frame(page, server)
     assert not errors, errors
 
 
@@ -265,7 +355,7 @@ def main():
         finally:
             browser.close()
             server.shutdown()
-    print("Verified full-window backgrounds, update controls, navigation, news filters, gallery focus and history.")
+    print("Verified frame, themes, folder retries, background fades, update controls, navigation, news, gallery and history.")
 
 
 if __name__ == "__main__":

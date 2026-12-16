@@ -71,13 +71,39 @@ def focus_window(pid):
     user.EnumWindows(visit, 0)
 
 
+def _show_in_explorer(path, *, select=False):
+    host = window_host()
+    try:
+        if host.is_file():
+            mode = "--select-file" if select else "--open-folder"
+            result = subprocess.run([str(host), mode, str(path)], cwd=host.parent,
+                                    stdin=subprocess.DEVNULL, timeout=10)
+            if result.returncode == 0:
+                return True
+            if select and result.returncode == 3:
+                return False
+        elif not getattr(sys, "frozen", False):
+            # Source runs may use a browser without a compiled desktop host.
+            if select:
+                subprocess.Popen([str(Path(os.environ["WINDIR"]) / "explorer.exe"), "/select,", str(path)])
+            else:
+                os.startfile(str(path))
+            return True
+    except subprocess.TimeoutExpired as exc:
+        raise OSError("文件资源管理器未响应，请稍后重试。") from exc
+    except OSError as exc:
+        raise OSError("无法打开文件资源管理器，请检查目录权限或手动打开文件夹。") from exc
+    raise OSError("无法在文件资源管理器中显示该位置，请确认路径存在且可以访问。")
+
+
 def open_folder(path):
     if not path or not Path(path).is_dir():
         raise ValueError("尚未找到这个目录，请先在资源与设置中定位。")
+    folder = Path(path).resolve()
     if sys.platform == "win32":
-        os.startfile(str(Path(path).resolve()))
+        _show_in_explorer(folder)
     else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(Path(path).resolve())])
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
 
 
 def open_external(url):
@@ -150,7 +176,6 @@ def export_image(path):
 
 def reveal_image(path):
     if sys.platform == "win32":
-        explorer = Path(os.environ["WINDIR"]) / "explorer.exe"
-        subprocess.Popen([str(explorer), "/select,", str(path.resolve())])
-    else:
-        open_folder(path.parent)
+        return _show_in_explorer(path.resolve(), select=True)
+    open_folder(path.parent)
+    return False

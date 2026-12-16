@@ -1,37 +1,48 @@
 /* Keep the same uncropped source mounted while the user navigates or previews it. */
 :root { --home-edge: clamp(14px, 2.35vw, 46px); }
-.scene-frame { position: relative; min-width: 0; }
+.scene-frame {
+  position: fixed; z-index: 0; inset: 0; pointer-events: none; overflow: hidden;
+  transition: opacity 280ms ease-in-out, visibility 280ms;
+}
+body:not([data-page='home'], .viewing-wallpaper) .scene-frame { opacity: 0; visibility: hidden; }
 .wallpaper { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .wallpaper-media { display: block; width: 100%; height: 100%; object-fit: cover; }
 body:not(.viewing-wallpaper) .wallpaper img.wallpaper-media {
   object-view-box: var(--art-inset, none);
   transform-origin: var(--art-anchor, center); transform: var(--art-transform, none);
 }
-body[data-page='home'] .scene-frame > .wallpaper { position: fixed; z-index: -1; }
-body:not([data-page='home'], .viewing-wallpaper) .scene-frame > .wallpaper { visibility: hidden; }
-body[data-page='home'] .window-scene { display: none; }
+
+/* Keep the middle of the picture untouched. Feather both edges into the active theme. */
+.custom-frame body:not(.viewing-wallpaper) :is(.scene-frame, .framing-guide)::before {
+  content: ''; position: absolute; z-index: 1; inset: 0 0 auto auto; width: min(100%, 540px); height: 160px;
+  background: var(--paper);
+  mask-image: radial-gradient(ellipse 100% 100% at top right, #000e, #000c 28%, #0008 48%, #0003 72%, #0001 85%, transparent 100%);
+}
+body:not(.viewing-wallpaper) :is(.scene-frame, .framing-guide)::after {
+  content: ''; position: absolute; inset: auto 0 0; height: clamp(286px, 42vh, 490px); max-height: 100%;
+  background: var(--paper);
+  mask-image: linear-gradient(to top, #000f, #000e 15%, #000c 30%, #0008 47%, #0004 65%, #0001 83%, transparent);
+}
+.framing-guide .hero-heading { position: relative; z-index: 1; }
 
 .hero {
   position: relative; isolation: isolate; display: grid; grid-template-columns: auto minmax(0, 1fr);
   align-items: end; align-content: end; gap: 12px 24px; min-width: 0;
-  padding: 58px var(--gutter) clamp(22px, 5vh, 66px) calc(var(--rail-width) + var(--gutter)); color: #fff;
+  padding: 58px var(--gutter) clamp(22px, 5vh, 66px) calc(var(--rail-width) + var(--gutter)); color: var(--ink);
 }
 #home-stage .hero { min-height: 100vh; min-height: 100dvh; }
-.hero::before {
-  content: ''; position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none;
-  height: clamp(190px, 31vh, 340px); max-height: 100%;
-  background: linear-gradient(0deg, #0b142cc4, #131e394f 58%, transparent);
-}
-.hero-heading { min-width: 0; text-shadow: 0 2px 7px #0a11296b; }
+.hero-heading { min-width: 0; }
+.hero-heading, .game-status { text-shadow: 0 1px 5px var(--paper), 0 0 16px var(--paper); }
 .game-wordmark { display: flex; align-items: center; gap: 9px; font: 650 clamp(10px, .87vw, 14px)/1.4 var(--font-ui); letter-spacing: .22em; text-transform: uppercase; }
-.game-wordmark .ui-icon { width: 13px; height: 13px; color: #ffe0ac; }
-.game-wordmark::after { content: ''; width: 52px; height: 1px; background: linear-gradient(90deg, #ffdfaa, transparent); }
+.game-wordmark .ui-icon { width: 13px; height: 13px; color: var(--star-gold, var(--accent)); }
+.game-wordmark::after { content: ''; width: 52px; height: 1px; background: linear-gradient(90deg, var(--star-gold, var(--accent)), transparent); }
 .game-title { margin-top: 5px; font: 650 clamp(32px, 3.15vw, 55px)/1.2 var(--font-display); letter-spacing: .05em; white-space: nowrap; }
 .game-subtitle { font-size: .62em; letter-spacing: .06em; }
 .hero-content { display: grid; justify-items: end; gap: 10px; min-width: 0; }
-.game-status { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 5px 9px; font-size: 13px; font-weight: 570; font-variant-numeric: tabular-nums; text-shadow: 0 1px 4px #070e24, 0 1px 10px #070e24aa; }
+.game-status { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 5px 9px; font-size: 13px; font-weight: 570; font-variant-numeric: tabular-nums; }
 .status-light { width: 7px; height: 7px; flex: none; border: 1px solid currentColor; border-radius: 50%; }
 .status-light.ready { background: #aeffe7; border: none; box-shadow: 0 0 0 3px #bbffe426, 0 1px 5px #12312a80; }
+html[data-theme='light'] .status-light.ready { background: #19745c; box-shadow: 0 0 0 3px #1f896621; }
 .hero-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 8px 12px; min-width: 0; max-width: 100%; }
 .launch-split { position: relative; display: inline-flex; align-items: stretch; max-width: 100%; border-radius: 7px; background: var(--gold); background-image: linear-gradient(112deg, #fbe4ba, transparent 82%); box-shadow: 0 4px 15px #09122145; }
 .hero-play, .launch-options {
@@ -152,11 +163,9 @@ body[data-page='home'] .background-page-note { display: none; }
 
 /* Promote the permanent frame even though its shell is inert underneath the modal. */
 body.viewing-wallpaper { overflow: hidden; }
-.viewing-wallpaper :is(.app-shell, .toast-stack, .background-library, #home-stage) { visibility: hidden; }
-body.viewing-wallpaper .scene-frame {
-  position: fixed; z-index: 15; inset: 0; visibility: visible; width: 100%; height: 100%; margin: 0; overflow: hidden; border-radius: 0; box-shadow: none;
-}
-body.viewing-wallpaper .scene-frame .wallpaper { inset: 0; height: 100%; border-radius: 0; opacity: 1; filter: none; mask-image: none; background: #171a18; }
+.viewing-wallpaper :is(.app-shell, .toast-stack, .background-library) { visibility: hidden; }
+body.viewing-wallpaper .scene-frame { z-index: 15; transition: none; }
+body.viewing-wallpaper .scene-frame .wallpaper { background: #171a18; }
 body.viewing-wallpaper .wallpaper-media { object-fit: contain; object-position: center; }
 .background-preview[open] { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; color: var(--media-ink, #f7f4ec); background: transparent; }
 .background-preview::backdrop, .viewing-wallpaper .background-library::backdrop, .viewing-wallpaper .dialog-shade { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -198,12 +207,12 @@ body.viewing-wallpaper .wallpaper-media { object-fit: contain; object-position: 
 }
 @media (prefers-reduced-motion: reduce) { .background-item[aria-busy="true"] .background-glyph::before { animation: none; } }
 @media (prefers-contrast: more) {
-  .hero-heading { padding: 5px 8px; border-radius: var(--control-radius); background: #141c29; }
-  .wallpaper-action { color: white; background: #141c29; }
+  .hero-heading { padding: 5px 8px; border-radius: var(--control-radius); color: var(--ink); background: var(--panel); text-shadow: none; }
+  .wallpaper-action { color: var(--ink); background: var(--panel); }
   .background-caption, .preview-title { color: white; background: #202621; }
 }
 @media (forced-colors: active) {
-  .hero::before { display: none; }
+  .scene-frame::before, .scene-frame::after, .framing-guide::before, .framing-guide::after { display: none; }
   .hero-heading, .game-title, .game-wordmark, .game-status, .background-caption, .preview-title { color: CanvasText; background: Canvas; text-shadow: none; }
   .hero button, .background-item, .background-type, .wallpaper-action { border: 1px solid ButtonText; }
   .background-item[aria-pressed="true"], .background-type[aria-pressed="true"], .launch-options[aria-expanded="true"] { border: 2px solid Highlight; }
