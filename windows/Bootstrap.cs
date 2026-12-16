@@ -9,8 +9,13 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("星原序曲")]
-[assembly: AssemblyProduct("星原序曲 · Promilia Prelude")]
+#if PORTABLE
+[assembly: AssemblyTitle("星原序曲 · 便携启动器")]
+[assembly: AssemblyDescription("校验并准备随附的运行文件，启动星原序曲。")]
+#else
+[assembly: AssemblyTitle("星原序曲 · 启动器")]
+[assembly: AssemblyDescription("使用同目录下的运行文件启动星原序曲。")]
+#endif
 
 internal static class Bootstrap
 {

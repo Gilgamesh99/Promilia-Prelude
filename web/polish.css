@@ -150,6 +150,10 @@
   :is(.home-shots, .view-shots) .shot-zoom { color: var(--star-blue); background: var(--panel); border-color: var(--star-line); }
 }
 
+@media (min-width: 741px) and (max-height: 760px) {
+  .home-panel .panel-heading { margin-bottom: 10px; }
+  .home-news .home-news-feature { margin-bottom: 8px; }
+}
 @media (prefers-reduced-motion: no-preference) and (hover: hover) {
   .rail .nav-link .ui-icon { transition: color 130ms, stroke-width 130ms, transform 150ms var(--ease-out); }
   .rail .nav-link:hover .ui-icon { transform: scale(1.08); }

@@ -278,6 +278,11 @@ body[data-page='home'] .topbar :is(.account-switch, .menu-toggle):is(:hover, :fo
 .filter-chip:hover { background: var(--soft); color: var(--ink); }
 .filter-chip[aria-pressed='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .news-list { border-top: 1px solid var(--line); }
+body[data-page='news'] .main { padding-block-end: clamp(12px, 2.25vh, 28px); }
+@media (min-width: 741px) {
+  /* Absorb the Windows scrollbar in the existing right margin when a filter changes the list length. */
+  body[data-page='news'] .main { padding-inline-end: max(8px, calc(var(--gutter) - (100vw - var(--rail-width) - 100%))); }
+}
 .article-row { display: flex; align-items: center; gap: clamp(14px, 1.6vw, 25px); width: 100%; min-width: 0; padding: 14px 0; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); background: transparent; text-align: start; }
 button.article-row:is(:hover, :focus-visible) :is(.article-title, .ui-icon) { color: var(--accent); }
 button.article-row:active { background: var(--accent-soft); }
@@ -293,6 +298,17 @@ button.article-row:active { background: var(--accent-soft); }
 .home-news-feature { padding-block: 0 14px; border-bottom: 0; }
 .home-news-feature .news-thumb { width: clamp(96px, 31%, 208px); aspect-ratio: 1.52; }
 .home-news-feature .article-title { font: 640 clamp(17px, 1.5vw, 24px)/1.5 var(--font-display); }
+@media (min-width: 741px) {
+  /* Keep the tab strip still when one category contains fewer articles. */
+  #home-news-results {
+    display: grid; grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto repeat(var(--preview-rows), minmax(44px, auto));
+  }
+  /* Reserve the same lead story space with or without an image, before it loads and across tabs. */
+  .home-news-feature { --lead-height: clamp(96px, 12.5vh, 130px); min-height: var(--lead-height); }
+  .home-news-feature .news-thumb { height: var(--lead-height); }
+  .home-news-feature .article-title { font-size: clamp(17px, min(1.5vw, 2.35vh), 24px); }
+}
 .compact-article { min-height: 44px; gap: 9px; padding-block: 8px; border-bottom: 0; border-top: 1px solid var(--line); }
 .compact-article .article-copy { display: flex; align-items: baseline; gap: 9px; }
 .compact-article .category-tag { flex: none; max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

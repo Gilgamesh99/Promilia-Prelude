@@ -10,8 +10,9 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from version import VERSION
-from window_build import _build_lock, _sha256, build_window
+from version import COPYRIGHT, DEVELOPER, PRODUCT_NAME, VERSION
+from window_build import EXE_NAME, _build_lock, _sha256, assembly_info, build_window
+from windows_signing import configured_signer
 
 
 NODE_VERSION = "v24.24.0"
@@ -65,11 +66,13 @@ def build_core(root: Path, work: Path, output: Path):
         ffi=FixedFileInfo(filevers={version_tuple}, prodvers={version_tuple},
             mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
         kids=[StringFileInfo([StringTable('080404B0', [
-            StringStruct('FileDescription', '星原序曲 · 蓝色星原：旅谣增强启动器'),
-            StringStruct('ProductName', '星原序曲 · Promilia Prelude'),
-            StringStruct('InternalName', 'PromiliaPrelude'),
+            StringStruct('CompanyName', {DEVELOPER!r}),
+            StringStruct('LegalCopyright', {COPYRIGHT!r}),
+            StringStruct('FileDescription', '星原序曲 · 启动器核心服务'),
+            StringStruct('ProductName', {PRODUCT_NAME!r}),
+            StringStruct('InternalName', 'PromiliaCore'),
             StringStruct('OriginalFilename', 'PromiliaCore.exe'),
-            StringStruct('FileVersion', '{VERSION}'), StringStruct('ProductVersion', '{VERSION}')])]),
+            StringStruct('FileVersion', '{VERSION}.0'), StringStruct('ProductVersion', '{VERSION}')])]),
             VarFileInfo([VarStruct('Translation', [0x0804, 1200])])])"""
     version_file = work / "version.txt"
     version_file.write_text(metadata, encoding="utf-8")
@@ -84,8 +87,6 @@ def build_core(root: Path, work: Path, output: Path):
 
 def build_entry(root: Path, work: Path, target: Path, *, portable=False):
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    version = work / "Version.cs"
-    version.write_text(f'[assembly: System.Reflection.AssemblyVersion("{VERSION}.0")]\n', encoding="utf-8")
     options = []
     if portable:
         options = ["/define:PORTABLE", f"/resource:{work / ARCHIVE},payload",
@@ -94,15 +95,21 @@ def build_entry(root: Path, work: Path, target: Path, *, portable=False):
     subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
                     "/r:System.dll", "/r:System.Windows.Forms.dll", "/r:System.IO.Compression.dll",
                     f"/win32icon:{root / 'build/icons/icon.ico'}", f"/out:{target}", *options,
-                    str(root / "windows/Bootstrap.cs"), str(version)], cwd=root, check=True,
+                    str(root / "windows/Bootstrap.cs"), str(assembly_info(work))], cwd=root, check=True,
                    env={**os.environ, "TEMP": str(work), "TMP": str(work)})
 
 
 def package(root: Path, work: Path):
+    signer = configured_signer()
     output = work / "release"
     output.mkdir()
     build_core(root, work, output)
     build_entry(root, work, output / ENTRY)
+    if signer:
+        # Sign only staged project executables, before hashing the portable runtime.
+        signer.sign(output / "runtime/PromiliaCore.exe")
+        signer.sign(output / "runtime/_internal/window_runtime" / EXE_NAME)
+        signer.sign(output / ENTRY)
     files = sorted(path for path in (output / "runtime").rglob("*") if path.is_file())
     manifest = [f"{_sha256(path)}  {path.relative_to(output).as_posix()}\n" for path in files]
     (work / "runtime.sha256").write_text("".join(manifest), encoding="utf-8", newline="\n")
@@ -110,6 +117,8 @@ def package(root: Path, work: Path):
         for path in files:
             payload.write(path, path.relative_to(output).as_posix())
     build_entry(root, work, output / "preview" / ENTRY, portable=True)
+    if signer:
+        signer.sign(output / "preview" / ENTRY)
     with ZipFile(work / ARCHIVE, "a", compression=ZIP_DEFLATED) as package:
         package.write(output / ENTRY, ENTRY)
     (work / ARCHIVE).rename(output / ARCHIVE)

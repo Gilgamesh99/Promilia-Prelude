@@ -12,6 +12,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 from build_icons import build_icons
+import version
 
 SDK_VERSION = "1.0.4370.26"
 SDK_SHA256 = "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
@@ -27,15 +28,15 @@ SDK_FILES = (
 EXE_NAME = "PreludeWindow.exe"
 RELEASE_FILES = (EXE_NAME, *(Path(member).name for member in SDK_FILES))
 
-MANIFEST = """\
+MANIFEST = f"""\
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="PromiliaPrelude.Window" type="win32"/>
+  <assemblyIdentity version="{version.VERSION}.0" processorArchitecture="amd64" name="PromiliaPrelude.Window" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
-    <application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application>
+    <application><supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/></application>
   </compatibility>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
@@ -45,6 +46,20 @@ MANIFEST = """\
   </application>
 </assembly>
 """
+
+
+def assembly_info(work: Path) -> Path:
+    """Generate the common Windows version resource for all three C# executables."""
+    source = work / "AssemblyInfo.cs"
+    source.write_text(f'''using System.Reflection;
+[assembly: AssemblyVersion("{version.VERSION}.0")]
+[assembly: AssemblyFileVersion("{version.VERSION}.0")]
+[assembly: AssemblyInformationalVersion("{version.VERSION}")]
+[assembly: AssemblyProduct("{version.PRODUCT_NAME}")]
+[assembly: AssemblyCompany("{version.DEVELOPER}")]
+[assembly: AssemblyCopyright("{version.COPYRIGHT}")]
+''', encoding="utf-8")
+    return source
 
 
 def _sha256(path: Path) -> str:
@@ -112,7 +127,7 @@ def build_window(root: Path) -> Path:
 
     with _build_lock(cache / "native-window.lock"):
         icon = build_icons(root)
-        inputs = (Path(__file__).resolve(), source, icon)
+        inputs = (Path(__file__).resolve(), Path(version.__file__).resolve(), source, icon)
         if stamp.is_file() and all((release / name).is_file() for name in RELEASE_FILES):
             if stamp.read_bytes() == _signature(inputs, release).encode("ascii"):
                 return release
@@ -136,6 +151,7 @@ def build_window(root: Path) -> Path:
                 f"/r:{stage / 'Microsoft.Web.WebView2.Core.dll'}",
                 f"/r:{stage / 'Microsoft.Web.WebView2.WinForms.dll'}",
                 f"/win32manifest:{manifest}", f"/win32icon:{icon}", f"/out:{stage / EXE_NAME}", str(source),
+                str(assembly_info(work)),
             ], check=True, cwd=root, env={**os.environ, "TEMP": str(work), "TMP": str(work)})
             next_stamp = work / "next.sha256"
             next_stamp.write_text(_signature(inputs, stage), encoding="ascii")

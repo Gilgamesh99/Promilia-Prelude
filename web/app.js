@@ -635,6 +635,7 @@ function renderHomeNews(section, data) {
   const tabs = el('div', 'home-news-filters');
   tabs.setAttribute('role', 'tablist');
   tabs.setAttribute('aria-label', '首页新闻分类');
+  if (data.stale) section.body.before(el('div', 'preview-cache', '当前显示缓存内容'));
   let selected = '';
   function select(category) {
     selected = category;
@@ -644,7 +645,6 @@ function renderHomeNews(section, data) {
       if (index === 0) row.classList.add('home-news-feature');
       return row;
     });
-    if (data.stale) nodes.unshift(el('div', 'preview-cache', '当前显示缓存内容'));
     section.body.replaceChildren(...nodes);
     for (const tab of tabs.children) {
       const active = tab.dataset.category === selected;
@@ -655,6 +655,7 @@ function renderHomeNews(section, data) {
   }
   if (categories.length > 1) {
     section.body.id = 'home-news-results';
+    section.body.style.setProperty('--preview-rows', Math.min(2, items.length - 1));
     section.body.setAttribute('role', 'tabpanel');
     ['', ...offered].forEach((name, index) => {
       const tab = button(name || '全部', null, 'home-news-tab', () => select(name));
@@ -1009,8 +1010,12 @@ function openViewer(items, start, label) {
     counter.hidden = items.length < 2;
     counter.textContent = String(index + 1) + ' / ' + items.length;
     prev.hidden = next.hidden = items.length < 2;
+    // Disabling the focused arrow sends key events to the document outside the dialog.
+    const focused = document.activeElement;
     prev.disabled = index === 0;
     next.disabled = index === items.length - 1;
+    if (focused === prev && prev.disabled) next.focus({preventScroll: true});
+    if (focused === next && next.disabled) prev.focus({preventScroll: true});
     image.alt = String(shot.name || label);
     failed.hidden = true;
     image.hidden = false;

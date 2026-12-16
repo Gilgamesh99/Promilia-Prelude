@@ -158,9 +158,22 @@ body:not([data-page='home'], .viewing-wallpaper) .canvas {
 body[data-page='home'] .main { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding-block-end: 0; }
 body[data-page='home'] #page-content {
   flex: 1 0 auto; max-width: none; margin-inline: calc(0px - var(--gutter));
-  padding: clamp(17px, 1.65vw, 27px) max(var(--gutter), calc((100% - var(--reading-width)) / 2 + var(--gutter))) clamp(28px, 3.6vw, 60px);
+  padding-inline: max(var(--gutter), calc((100% - var(--reading-width)) / 2 + var(--gutter)));
+  padding-block: clamp(12px, 2.5vh, 27px) clamp(12px, 2.25vh, 28px);
   background: var(--reading-material); box-shadow: inset 0 1px var(--edge-light);
   -webkit-backdrop-filter: var(--reading-frost); backdrop-filter: var(--reading-frost);
+}
+/* Let the cover yield to real content, including cached news and session history.
+   The document still grows past the viewport when the controls no longer fit. */
+@media (min-width: 741px) {
+  body[data-page='home'] .main {
+    display: grid; grid-template-columns: minmax(0, 1fr); height: 100vh; height: 100dvh; min-height: min-content;
+    grid-template-rows: auto minmax(min-content, var(--cover-height)) minmax(max-content, 1fr);
+  }
+  body[data-page='home'] .scene-frame { grid-row: 2; display: grid; }
+  #home-stage { display: grid; }
+  #home-stage .hero { min-height: min(410px, 50vh); }
+  body[data-page='home'] #page-content { grid-row: 3; }
 }
 .home-previews { margin-block-start: 0; }
 .home-panel .panel-heading h2 { font-weight: 600; letter-spacing: .035em; }

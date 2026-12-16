@@ -1,6 +1,8 @@
 /* The rail overlaps the left edge of the same cover. Its grid track is absent in drawer mode. */
 :root { --scene-rail-overlap: 0px; --scene-fade-depth: clamp(54px, 12vh, 108px); }
-@media (min-width: 741px) { :root { --scene-rail-overlap: var(--rail-width); } }
+@media (min-width: 741px) {
+  :root { --scene-rail-overlap: var(--rail-width); --cover-height: clamp(410px, min(43vw, 61vh), 648px); }
+}
 .scene-frame {
   --cover-pad: var(--gutter);
   --art-ink: #fbfcff;
@@ -24,7 +26,7 @@ body:not([data-page='home'], .viewing-wallpaper) .scene-frame > .wallpaper { vis
 .hero {
   position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: 'game tools'; align-content: end; align-items: end; gap: 10px clamp(12px, 2vw, 32px);
-  min-width: 0; min-height: clamp(410px, min(43vw, 61vh), 648px);
+  min-width: 0; min-height: var(--cover-height);
   padding: calc(var(--header-height) + 8px) max(var(--cover-pad), calc((100% - var(--reading-width)) / 2)) clamp(48px, 4.45vw, 74px);
   color: var(--art-ink);
 }
@@ -193,6 +195,7 @@ body.viewing-wallpaper .wallpaper-media { object-fit: contain; object-position: 
 .preview-title { min-width: 0; max-width: 65%; padding: 6px 10px; border-radius: var(--control-radius); color: var(--media-ink, #f7f4ec); background: var(--media-surface, #252b28ed); font-size: 13px; overflow-wrap: anywhere; }
 
 @media (min-width: 741px) and (max-height: 760px) {
+  .hero { padding-block: var(--header-height) 30px; }
   .hero { --wordmark-ink: radial-gradient(ellipse clamp(190px, 18vw, 260px) clamp(82px, 9vw, 125px) at max(10%, calc((100% - var(--reading-width)) / 2 + 95px)) calc(100% - clamp(216px, 17.5vw, 285px)), #0d192ac2, #101c2e8c 52%, transparent); }
 }
 @media (max-width: 740px) {

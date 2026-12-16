@@ -10,6 +10,9 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
+[assembly: System.Reflection.AssemblyTitle("星原序曲 · 桌面窗口")]
+[assembly: System.Reflection.AssemblyDescription("使用 WebView2 显示星原序曲桌面界面。")]
+
 internal sealed class PreludeWindow : Form
 {
     private const string Brand = "星原序曲 · Promilia Prelude";

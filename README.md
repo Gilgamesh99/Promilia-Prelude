@@ -103,6 +103,30 @@ py -3.12 tests/check_windows_package.py
 
 首次构建需要联网下载依赖、WebView2 SDK 和 [Node.js](https://nodejs.org/) Windows 运行时。构建脚本核对运行时的 SHA-256 后，将其和许可文件一并打包。普通版入口位于 `dist/PromiliaPrelude.exe`，对应的完整分发包为 `dist/PromiliaPrelude-Windows-x64.zip`。单文件便携版位于 `dist/preview/PromiliaPrelude.exe`。可在 `dist` 下使用 `SHA256SUMS.txt` 核对两个分发包。
 
+在已安装 Microsoft Edge 的 Windows 上，可运行桌面布局测试。测试使用本机模拟数据，检查新闻分类、相册键盘操作、窄窗口和长列表。
+
+```powershell
+py -3.12 -m pip install "playwright>=1.50,<2"
+py -3.12 tests/check_desktop_layout.py
+```
+
+</details>
+
+<details>
+<summary>Windows 发行签名与验证</summary>
+
+默认构建未签名。文件属性中的开发者和版权信息用于识别项目，无法证明发布者身份。只有 Windows 验证通过的数字签名才能确认签名人。即使已签名，新发布的文件仍可能触发 [Microsoft Defender SmartScreen 信誉提示](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)。
+
+发行方可安装 Windows SDK 的 x64 SignTool，使用已获授权且带私钥的受信任代码签名证书。在当前构建进程设置以下环境变量后运行 `py -3.12 build.py`。
+
+| 变量 | 用途 |
+| --- | --- |
+| `PRELUDE_SIGN_THUMBPRINT` | 证书的 40 位十六进制指纹，仅用于选取证书 |
+| `PRELUDE_TIMESTAMP_URL` | RFC 3161 时间戳服务的 HTTPS 地址 |
+| `PRELUDE_SIGN_STORE` | 可选，个人证书库所在位置为 `CurrentUser`（默认）或 `LocalMachine` |
+
+构建先签署核心、窗口与普通入口，再生成运行文件清单并封装便携版，最后签署便携版并计算分发包摘要。签名和时间戳均使用 SHA-256。配置不完整、签名或验签失败时，构建中止，保留原来的分发包。可用 `Get-AuthenticodeSignature .\dist\PromiliaPrelude.exe` 查看签名状态和证书。
+
 </details>
 
 ## 许可与声明
