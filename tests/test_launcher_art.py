@@ -197,8 +197,11 @@ class LauncherArtTests(unittest.TestCase):
             self.assertEqual(self.rows()[0]["path"], extracted)
             self.assertEqual(reads, first[:-1])
             self.assertEqual(extracted.stat().st_mtime_ns, modified)
+            # On a coarse clock an equal-length rewrite can preserve every stat field we cache.
             put(extracted, b"x" * len(main))
+            os.utime(extracted, ns=(extracted.stat().st_atime_ns, modified))
             self.assertEqual(self.rows()[0]["path"].read_bytes(), main)
+            self.assertEqual(reads[-1], len(main))
 
     def test_links_and_redirected_cache_do_not_escape_their_roots(self):
         outside = put(self.root / "elsewhere/cover.png", png(19))

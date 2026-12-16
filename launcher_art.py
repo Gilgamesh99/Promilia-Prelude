@@ -155,7 +155,6 @@ def _image_digest(data, ext):
     return None
 
 
-@lru_cache(maxsize=64)
 def _read_digest(path, identity):
     with path.open("rb") as stream:
         opened = os.fstat(stream.fileno())
@@ -167,10 +166,13 @@ def _read_digest(path, identity):
     return _image_digest(data, path.suffix.lower())
 
 
-def _file_digest(path, identity):
+_scan_digest = lru_cache(maxsize=64)(_read_digest)
+
+
+def _file_digest(path, identity, *, verify=False):
     # Keep transient open/sharing failures out of the identity cache.
     try:
-        return _read_digest(path, identity)
+        return _read_digest(path, identity) if verify else _scan_digest(path, identity)
     except OSError:
         return None
 
@@ -273,8 +275,9 @@ def _store(path, data):
 
 
 def _cached(path, size, digest):
+    # Recheck the bytes of extracted artwork. A same-size rewrite can retain its timestamp.
     info = game._file(path, size)
-    return info and info.st_size == size and _file_digest(path, game._identity(info)) == digest
+    return info and info.st_size == size and _file_digest(path, game._identity(info), verify=True) == digest
 
 
 def _archive_image(stream, info, start, location, cache, seen):
