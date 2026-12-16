@@ -33,6 +33,14 @@ class DesktopFixture:
         return {}
 
 
+def resize(page, width, height):
+    page.set_viewport_size(dict(width=width, height=height))
+    # Edge can report the new inner size before the stylesheet uses the new viewport units.
+    # The sidebar fills 100dvh in both desktop and drawer layouts.
+    page.wait_for_function("""([w, h]) => innerWidth === w && innerHeight === h
+        && document.getElementById("sidebar").offsetHeight === h""", arg=[width, height])
+
+
 def layout(page):
     return page.evaluate("""() => {
         const root = document.documentElement;
@@ -55,19 +63,19 @@ def check(page, server):
         tabs.first.wait_for()
         page.evaluate("document.fonts.ready")
         for width, height in [(1264, 811), (1366, 768), (1280, 720), (960, 640), (1536, 826), (1920, 1040)]:
-            page.set_viewport_size(dict(width=width, height=height))
-            page.wait_for_function("([w,h]) => innerWidth === w && innerHeight === h", arg=[width, height])
+            resize(page, width, height)
             tabs.first.click()
             page.wait_for_function("""() => parseFloat(getComputedStyle(document.querySelector('#page-content')).paddingTop) > 0
                 && document.querySelector('.home-news-feature .news-thumb')?.naturalWidth > 0""")
             initial = layout(page)
+            assert not any(initial[k] for k in ("extra", "horizontal", "gutter")), (width, height, cached, initial)
             for selection in (1, 2, 0):
                 tabs.nth(selection).click()
                 page.evaluate("Promise.all(Array.from(document.images, img => img.decode().catch(() => null)))")
                 box = layout(page)
                 assert not any(box[k] for k in ("extra", "horizontal", "gutter")), (width, height, cached, box)
                 assert box == initial, (width, height, cached, initial, box)
-    page.set_viewport_size(dict(width=1264, height=811))
+    resize(page, 1264, 811)
     tabs.first.press("ArrowRight")
     assert tabs.nth(1).get_attribute("aria-selected") == "true"
     page.locator(".home-news .more-link").click()
@@ -101,7 +109,7 @@ def check(page, server):
     page.goto(server.url + "/?history")
     page.locator(".session-list").wait_for()
     for width, height in [(1264, 811), (820, 620), (390, 600)]:
-        page.set_viewport_size(dict(width=width, height=height))
+        resize(page, width, height)
         page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
         assert page.evaluate("""() => scrollY > 0 && document.querySelector('.session-list')
             .getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth""")
