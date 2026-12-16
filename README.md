@@ -14,15 +14,17 @@
   <a href="https://github.com/Gilgamesh99/Promilia-Prelude/issues">问题反馈</a>
 </p>
 
-[![启程大厅，显示游戏版本、启动按钮、上次游玩时长、官方新闻和最近截图][home]][home]
+[![主分支首页，背景铺满窗口，右下角显示游戏版本和启动按钮][home]][home]
 
-在启程大厅，你可以查看官方新闻、翻看最近的截图，或直接启动游戏。星原序曲按本地档案记录游玩时长，你还可以为每个账号整理观测记录、活动进度和「日渡尘影」战绩。
+在首页右下角启动游戏，打开左上角的菜单查看新闻、截图和工具。进入「账号」可以查看最近游玩记录。每个本地档案都能单独整理观测记录、活动进度和「日渡尘影」战绩。
+
+上图为[主分支测试版](#主分支测试版)。静态图片和动态视频都会按原比例铺满窗口。如果主体被裁掉，可在「背景库 → 调整取景」中拖动预览，再点击「应用取景」。
 
 ## 开始使用
 
 便携版适用于 **Windows 10 / 11 x64**。[最新发行页](https://github.com/Gilgamesh99/Promilia-Prelude/releases/latest)提供程序和 [SHA-256 校验清单](https://github.com/Gilgamesh99/Promilia-Prelude/releases/latest/download/SHA256SUMS.txt)。
 
-**下载前请注意**　当前公开版本未签名。项目计划申请 SignPath Foundation 提供的开源签名服务，详情见 [Code signing policy](docs/CODE_SIGNING.md)。默认启动可能联网加载新闻和官网背景。主分支还会检查游戏版本，可在启动前选择离线模式。见[隐私政策](PRIVACY.md)。
+**下载前请注意**　当前公开版本未签名。项目计划申请 SignPath Foundation 提供的开源签名服务，详情见 [Code signing policy](docs/CODE_SIGNING.md)。v0.0.1 启动时可能联网加载新闻和官网背景。主分支启动时可能加载官网背景并检查游戏版本，进入「新闻」后才请求列表，也可在启动前选择离线模式。见[隐私政策](PRIVACY.md)。
 
 1. 双击 `PromiliaPrelude.exe` 即可运行。若系统缺少 WebView2 运行时，界面会在默认浏览器中打开。
 2. 如果首页显示「定位游戏」，点击后选择包含 `AzurPromilia.exe` 的文件夹，再点「保存设置」。
@@ -63,7 +65,7 @@
 
 ## 功能与截图
 
-按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开「快速前往」，输入「图鉴」「观测」或「背景库」，按回车即可跳转。右上角的「界面外观」可以切换深浅主题和窗口材质。
+按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开「快速前往」，输入「图鉴」「观测」或「背景库」，按回车即可跳转。在首页菜单中点击「界面外观」可切换深浅主题和窗口材质。
 
 | 工具与攻略 | 截图库 |
 | :---: | :---: |
@@ -72,14 +74,14 @@
 
 | 观测统计 | 背景库 |
 | :---: | :---: |
-| [![观测统计中的七日趋势、稀有度分布和各池五星履历][observations]][observations] | [![在背景库中选择原画并调整封面取景][backgrounds]][backgrounds] |
-| 登记或导入记录，打开「观测 → 统计分析」查看七日趋势、稀有度分布和各池五星履历。 | 选择静态或动态背景。在「调整取景」中拖动预览，为每张封面单独保存位置。 |
+| [![观测统计中的七日趋势、稀有度分布和各池五星履历][observations]][observations] | [![在背景库中选择原画并调整首页取景][backgrounds]][backgrounds] |
+| 登记或导入记录，打开「观测 → 统计分析」查看七日趋势、稀有度分布和各池五星履历。 | 选择静态或动态背景。在「调整取景」中拖动预览，为每个背景单独保存位置。 |
 
 点击截图可查看大图。图中的档案、游玩时长和观测记录均为演示数据。
 
 ## 数据与备份
 
-档案和游玩记录保存在本机，启动器不会自动上传。点击左下角的「本地工作区」可打开数据目录，默认位置为 `%LOCALAPPDATA%\PromiliaPrelude`。
+档案和游玩记录保存在本机，启动器不会自动上传。点击导航菜单底部的「本地工作区」可打开数据目录，默认位置为 `%LOCALAPPDATA%\PromiliaPrelude`。
 
 主分支测试版首次建档时，如果默认位置不可写，会尝试使用程序旁的 `PromiliaPreludeData`。已有档案优先留在原目录。移动程序前可在「本地工作区」确认实际位置。
 
@@ -113,7 +115,7 @@ py -3.12 tests/check_windows_package.py
 
 首次构建需要联网下载依赖、WebView2 SDK 和 [Node.js](https://nodejs.org/) Windows 运行时。构建脚本核对运行时的 SHA-256 后，将其和许可文件一并打包。普通版入口位于 `dist/PromiliaPrelude.exe`，对应的完整分发包为 `dist/PromiliaPrelude-Windows-x64.zip`。单文件便携版位于 `dist/preview/PromiliaPrelude.exe`。可在 `dist` 下使用 `SHA256SUMS.txt` 核对两个分发包。
 
-在已安装 Microsoft Edge 的 Windows 上，可运行桌面布局测试。测试使用本机模拟数据，检查新闻分类、相册键盘操作、窄窗口和长列表。
+在已安装 Microsoft Edge 的 Windows 上，可运行桌面布局测试。测试使用本机模拟数据，检查背景覆盖范围、启动与更新按钮、导航和键盘焦点、新闻分类、相册和游玩记录。
 
 ```powershell
 py -3.12 -m pip install "playwright>=1.50,<2"

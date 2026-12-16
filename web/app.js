@@ -23,7 +23,6 @@ let stateRequest = 0;
 let lastStateCheck = 0;
 let updateVisibleState = null;
 let pendingSettingsFocus = '';
-let pendingNewsCategory = '';
 let appearanceRevision = 0;
 let pendingAppearance = 0;
 let appearanceWrites = Promise.resolve();
@@ -33,7 +32,7 @@ let newsCache;
 let newsCachedAt = 0;
 let newsRequest;
 let shotRequest;
-const backgrounds = createBackgrounds({api, el, button, iconButton});
+const backgrounds = createBackgrounds({api, el, button, iconButton, gameHeading});
 const updates = createUpdates({api, el, button, notify, errorText, dateTime, sizeText, readState, launch,
   settingsSection, settingsFocus, gamePathFocus, confirmAction});
 const renderTools = createToolPage({api, icon, el, button, iconButton, notify, note, busy, loading, showDialog, closeOnBackdrop});
@@ -133,15 +132,10 @@ function dateValue(value) {
 }
 
 const localDay = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-const shortDay = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' });
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 function dateTime(value) {
   const date = dateValue(value);
   return date ? localDay.format(date) + ' ' + clock.format(date) : '';
-}
-function shortDate(value) {
-  const date = dateValue(value);
-  return date ? shortDay.format(date).replace('/', '-') : '';
 }
 function sizeText(bytes) {
   const size = Number(bytes);
@@ -170,6 +164,7 @@ function applyAppearance(value) {
   if (value.rail) root.dataset.rail = value.rail;
   if (value.material) root.dataset.material = value.material;
   const expanded = root.dataset.rail !== 'compact';
+  updateNavMode();
   const toggle = byId('toggle-rail');
   const label = expanded ? '收起侧栏' : '展开侧栏';
   toggle.title = label;
@@ -251,27 +246,35 @@ function loading(text) {
   return row;
 }
 
-function emptyState(symbol, title, detail, compact = false) {
-  const block = el('div', 'empty-state' + (compact ? ' compact-empty' : ''));
+function emptyState(symbol, title, detail) {
+  const block = el('div', 'empty-state');
   const mark = el('span', 'empty-mark');
-  mark.append(icon(symbol, compact ? 22 : 29));
+  mark.append(icon(symbol, 29));
   block.append(mark, el('strong', '', title));
   if (detail) block.append(el('p', '', detail));
   return block;
 }
 
+// Home uses the same drawer as narrow windows without changing the saved desktop rail.
+function updateNavMode() {
+  const drawer = currentPage === 'home' || mediaNarrow.matches;
+  document.body.dataset.nav = drawer ? 'drawer' : document.documentElement.dataset.rail;
+  return drawer;
+}
+
 function showDrawer(open, returnFocus = true) {
-  const shown = open && mediaNarrow.matches;
+  const drawer = updateNavMode();
+  const shown = open && drawer;
   const sidebar = byId('sidebar');
   document.body.classList.toggle('drawer-open', shown);
   byId('nav-scrim').hidden = !shown;
   byId('menu-toggle').setAttribute('aria-expanded', String(shown));
-  sidebar.inert = mediaNarrow.matches && !shown;
+  sidebar.inert = drawer && !shown;
   if (shown) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
   else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
   byId('canvas').inert = shown;
   if (shown) (sidebar.querySelector('[aria-current="page"]') || byId('close-nav')).focus();
-  else if (returnFocus && mediaNarrow.matches) byId('menu-toggle').focus();
+  else if (returnFocus && drawer) byId('menu-toggle').focus();
 }
 
 function navigate(page) {
@@ -297,7 +300,7 @@ function commandEntries() {
     home: ['首页', 'shou ye', 'qi cheng da ting'], news: ['guan fang xin wen', 'xin wen', '官方动态'],
     tools: ['工具箱', '收藏', '网站', '进化', '图鉴', '地图', '攻略', 'gong ju yu gong lue', 'gong ju', 'gong lue', 'tu jian', 'shou cang', 'wang zhan'],
     shots: ['截图', 'jie tu ku', 'xiang ce'], settings: ['zi yuan yu she zhi', 'she zhi'],
-    accounts: ['zhang hao dang an', 'dang an', '选择账号', '切换账号', '切换档案', 'xuan ze zhang hao'], observations: ['guan ce ji lu', 'chou ka', '抽卡'],
+    accounts: ['zhang hao dang an', 'dang an', '选择账号', '切换账号', '切换档案', 'xuan ze zhang hao', '最近游玩', '游玩时长'], observations: ['guan ce ji lu', 'chou ka', '抽卡'],
     events: ['huo dong ji lu'], dust: ['ri du chen ying', 'chen ying', '战绩']
   };
   const routes = Object.entries(pages).map(([id, [shortName, label]]) => ({
@@ -310,7 +313,7 @@ function commandEntries() {
   }));
   return routes.concat([
     {id: 'wallpapers', label: '打开背景库', group: '常用操作', icon: 'shots', keywords: ['壁纸', '封面', 'bei jing ku', 'bi zhi', 'background'],
-      run: () => backgrounds.openLibrary(byId('open-commands'))},
+      run: () => backgrounds.openLibrary(byId(currentPage === 'home' ? 'open-backgrounds-home' : 'open-commands'))},
     {id: 'appearance', label: '切换界面外观', group: '常用操作', icon: 'appearance', keywords: ['主题', '深色', '浅色', '跟随系统', '磨砂', '实色', '窗口材质', 'jie mian wai guan', 'wai guan', 'mo sha', 'theme', 'glass'],
       run: () => settingsFocus('.appearance-option[aria-checked="true"]')},
     {id: 'game-path', label: '定位游戏目录', group: '常用操作', icon: 'locate', keywords: ['安装路径', 'ding wei you xi mu lu', 'lu jing', 'install'],
@@ -322,12 +325,47 @@ function commandEntries() {
   ]);
 }
 
+// Keep the system title bar unless the desktop host confirms native drag regions.
+function setupWindowFrame() {
+  const host = window.chrome?.webview;
+  if (!host || window !== window.top || new URLSearchParams(location.search).get('window') !== 'desktop') return;
+  const frame = el('div', 'window-frame');
+  const controls = el('div', 'frame-controls');
+  const action = (name, label) => {
+    const control = button(null, null, 'frame-' + name, () => host.postMessage('frame:' + name));
+    control.title = label;
+    control.setAttribute('aria-label', label);
+    controls.append(control);
+    return control;
+  };
+  action('minimize', '最小化');
+  const toggle = action('toggle', '最大化');
+  action('close', '关闭窗口');
+  frame.hidden = true;
+  frame.append(controls);
+  document.querySelector('.topbar').append(frame);
+  host.addEventListener('message', ({data}) => {
+    if (!['frame:active', 'frame:maximized', 'frame:normal'].includes(data)) return;
+    frame.hidden = data === 'frame:normal';
+    const maximized = data === 'frame:maximized';
+    toggle.classList.toggle('maximized', maximized);
+    toggle.title = maximized ? '还原' : '最大化';
+    toggle.setAttribute('aria-label', toggle.title);
+  });
+  host.postMessage('frame:ready');
+}
+
 function buildChrome() {
   setupAppearanceFlyout(byId('open-appearance'));
   const commandsTrigger = byId('open-commands');
   commandsTrigger.prepend(icon('search', 17));
   if (/Mac|iPhone|iPad/.test(navigator.platform)) commandsTrigger.querySelector('kbd').textContent = '⌘ K';
-  createCommands({trigger: commandsTrigger, getEntries: commandEntries});
+  commandsTrigger.title = '快速前往 · ' + commandsTrigger.querySelector('kbd').textContent;
+  createCommands({trigger: commandsTrigger, getEntries: commandEntries, prepare(invoker) {
+    if (currentPage !== 'home' || !document.body.classList.contains('drawer-open') || byId('appearance-flyout')) return invoker;
+    showDrawer(false);
+    return byId('menu-toggle');
+  }});
   const brand = el('img', 'brand-mark');
   brand.alt = '';
   brand.src = '/icon.svg';
@@ -387,11 +425,13 @@ function buildChrome() {
   const menu = byId('menu-toggle');
   menu.append(icon('menu', 21));
   menu.addEventListener('click', () => showDrawer(true));
+  menu.after(backgrounds.toolsBar());
   byId('close-nav').append(icon('close', 19));
   byId('close-nav').addEventListener('click', () => showDrawer(false));
   byId('nav-scrim').addEventListener('click', () => showDrawer(false));
   const resizeDrawer = () => {
-    const hidFocus = mediaNarrow.matches && byId('sidebar').contains(document.activeElement);
+    if (currentPage === 'home') return;
+    const hidFocus = byId('sidebar').contains(document.activeElement);
     showDrawer(false, hidFocus);
     positionNavIndicator();
   };
@@ -399,7 +439,7 @@ function buildChrome() {
   else mediaNarrow.addListener(resizeDrawer);
   document.addEventListener('keydown', event => {
     if (!document.body.classList.contains('drawer-open')) return;
-    if (event.key === 'Escape') { showDrawer(false); return; }
+    if (event.key === 'Escape' && !byId('appearance-flyout')) { showDrawer(false); return; }
     if (event.key !== 'Tab') return;
     const stops = Array.from(byId('sidebar').querySelectorAll('a[href], button:not(:disabled)'))
       .filter(control => control.getClientRects().length > 0);
@@ -425,6 +465,9 @@ function renderPage(focus = true) {
   const previous = currentPage;
   currentPage = Object.prototype.hasOwnProperty.call(pages, route) ? route : 'home';
   document.body.dataset.page = currentPage;
+  const actions = document.querySelector('.header-meta');
+  if (currentPage === 'home') byId('navigation').before(actions);
+  else document.querySelector('.topbar').append(actions);
   if (currentPage !== 'settings') pendingSettingsFocus = '';
   updateVisibleState = null;
   updates.detach();
@@ -451,9 +494,19 @@ function renderPage(focus = true) {
     else if (currentPage === 'shots') renderShots(host);
     else if (currentPage === 'tools') renderTools(host);
     else if (currentPage === 'settings') renderSettings(host);
-    else Promise.resolve(renderRecords(host, currentPage, api, { notify, navigate, refresh: readState })).catch(error => {
-      if (host.isConnected) host.replaceChildren(note(errorText(error), 'error'));
-    });
+    else {
+      const records = el('div');
+      host.append(records);
+      renderRecords(records, currentPage, api, {notify, navigate, refresh: readState}).catch(error => {
+        if (records.isConnected) records.replaceChildren(note(errorText(error), 'error'));
+      });
+      if (currentPage === 'accounts') {
+        const sessions = el('section', 'panel session-panel');
+        host.append(sessions);
+        updateVisibleState = () => renderSessions(sessions, state?.sessions);
+        updateVisibleState();
+      }
+    }
   } catch (error) { host.replaceChildren(note(errorText(error), 'error')); }
 }
 
@@ -482,13 +535,10 @@ function screenshots() {
   return shotRequest;
 }
 
-function emptyAlbum(directoryIssue, compact = false) {
-  const title = directoryIssue ? '截图目录未就绪' : (compact ? '还没有截图' : '还没有游戏截图');
-  const detail = directoryIssue || (compact ? '游戏截图会出现在这里。' : '在游戏中拍摄后刷新，或指定已有的截图目录。');
-  const empty = emptyState('shots', title, detail, compact);
-  if (directoryIssue || !compact) {
-    empty.append(button('设置截图目录', 'folder', compact ? 'text-button' : 'btn btn-outline', () => gamePathFocus('screenshotDir')));
-  }
+function emptyAlbum(directoryIssue) {
+  const title = directoryIssue ? '截图目录未就绪' : '还没有游戏截图';
+  const empty = emptyState('shots', title, directoryIssue || '在游戏中拍摄后刷新，或指定已有的截图目录。');
+  empty.append(button('设置截图目录', 'folder', 'btn btn-outline', () => gamePathFocus('screenshotDir')));
   return empty;
 }
 
@@ -610,89 +660,7 @@ function launchSplit(play) {
   return split;
 }
 
-function homePanel(title, page) {
-  const panel = el('section', 'panel home-panel');
-  const head = el('div', 'panel-heading');
-  const link = el('a', 'more-link');
-  link.href = '#' + page;
-  link.setAttribute('aria-label', '查看全部' + title);
-  link.append(el('span', '', '查看全部'), icon('chevron', 14));
-  head.append(el('h2', '', title), link);
-  const body = el('div', 'preview-body');
-  panel.append(head, body);
-  return { panel, head, link, body };
-}
-
-function renderHomeNews(section, data) {
-  const items = (Array.isArray(data?.items) ? data.items : []).filter(item => item?.title);
-  if (!items.length) {
-    section.body.replaceChildren(emptyState('news', '暂无官方新闻', data?.message || '可在新闻页刷新或查看官方来源。', true));
-    return;
-  }
-  const categories = [...new Set(items.map(item => item.category).filter(Boolean))];
-  // Keep the home preview compact. The full feed retains all publisher categories.
-  const offered = [...new Set(['活动', '公告', ...categories].filter(name => categories.includes(name)))].slice(0, 2);
-  const tabs = el('div', 'home-news-filters');
-  tabs.setAttribute('role', 'tablist');
-  tabs.setAttribute('aria-label', '首页新闻分类');
-  if (data.stale) section.body.before(el('div', 'preview-cache', '当前显示缓存内容'));
-  let selected = '';
-  function select(category) {
-    selected = category;
-    const shown = category ? items.filter(row => row.category === category) : items;
-    const nodes = shown.slice(0, 3).map((item, index) => {
-      const row = articleRow(item, index !== 0);
-      if (index === 0) row.classList.add('home-news-feature');
-      return row;
-    });
-    section.body.replaceChildren(...nodes);
-    for (const tab of tabs.children) {
-      const active = tab.dataset.category === selected;
-      tab.setAttribute('aria-selected', String(active));
-      tab.tabIndex = active ? 0 : -1;
-      if (active) section.body.setAttribute('aria-labelledby', tab.id);
-    }
-  }
-  if (categories.length > 1) {
-    section.body.id = 'home-news-results';
-    section.body.style.setProperty('--preview-rows', Math.min(2, items.length - 1));
-    section.body.setAttribute('role', 'tabpanel');
-    ['', ...offered].forEach((name, index) => {
-      const tab = button(name || '全部', null, 'home-news-tab', () => select(name));
-      tab.id = 'home-news-tab-' + index;
-      tab.dataset.category = name;
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-controls', section.body.id);
-      tabs.append(tab);
-    });
-    tabs.addEventListener('keydown', event => {
-      const buttons = Array.from(tabs.children);
-      const index = buttons.indexOf(event.target);
-      if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
-      let next;
-      switch (event.key) {
-        case 'ArrowLeft': next = (index + buttons.length - 1) % buttons.length; break;
-        case 'ArrowRight': next = (index + 1) % buttons.length; break;
-        case 'Home': next = 0; break;
-        case 'End': next = buttons.length - 1; break;
-        default: return;
-      }
-      event.preventDefault();
-      select(buttons[next].dataset.category);
-      buttons[next].focus();
-    });
-    section.head.insertBefore(tabs, section.link);
-    section.link.addEventListener('click', event => {
-      if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) pendingNewsCategory = selected;
-    });
-  }
-  select('');
-}
-
-function renderHome(host) {
-  const hero = el('section', 'hero');
-  hero.setAttribute('aria-label', '游戏启动');
-  const content = el('div', 'hero-content');
+function gameHeading() {
   const titleGroup = el('div', 'hero-heading');
   const wordmark = el('div', 'game-wordmark');
   const word = el('span', '', 'Azur Promilia');
@@ -700,6 +668,14 @@ function renderHome(host) {
   wordmark.append(icon('sparkle', 15), word);
   const heroTitle = el('h2', 'game-title');
   heroTitle.append(document.createTextNode('蓝色星原'), el('span', 'game-subtitle', '：旅谣'));
+  titleGroup.append(wordmark, heroTitle);
+  return titleGroup;
+}
+
+function renderHome(host) {
+  const hero = el('section', 'hero');
+  hero.setAttribute('aria-label', '游戏启动');
+  const content = el('div', 'hero-content');
   const status = el('div', 'game-status');
   const dot = el('span', 'status-light');
   const statusText = el('span');
@@ -717,28 +693,13 @@ function renderHome(host) {
   actions.append(split);
   const version = updates.home(syncPlay, split);
   status.append(dot, statusText, version);
-  titleGroup.append(wordmark, heroTitle, status);
-  const lastSession = el('span', 'hero-last-session');
-  lastSession.hidden = true;
-  actions.append(lastSession);
-  content.append(titleGroup, actions);
+  content.append(status, actions);
   const mediaNote = el('p', 'hero-media-note');
   mediaNote.dataset.backgroundNote = '';
   mediaNote.setAttribute('role', 'status');
   mediaNote.hidden = true;
-  hero.append(content, backgrounds.toolsBar(), mediaNote);
-  const previews = el('div', 'home-previews');
-  const news = homePanel('官方新闻', 'news');
-  const shots = homePanel('最近截图', 'shots');
-  news.panel.classList.add('home-news');
-  shots.panel.classList.add('home-shots');
-  news.body.append(loading('正在读取新闻…'));
-  shots.body.append(loading('正在读取截图…'));
-  previews.append(news.panel, shots.panel);
-  const sessions = el('section', 'panel session-panel');
-  sessions.hidden = true;
+  hero.append(gameHeading(), content, mediaNote);
   byId('home-stage').replaceChildren(hero);
-  host.append(previews, sessions);
   function syncPlay() {
     const game = state?.game;
     const lock = updates.launchLock();
@@ -756,32 +717,7 @@ function renderHome(host) {
     const label = state?.running ? '游戏运行中' : starting ? '正在启动…' : ready || !state ? '启动游戏' : '定位游戏';
     if (play.lastElementChild.textContent !== label) play.lastElementChild.textContent = label;
   }
-  const sync = () => {
-    const accountId = state?.activeAccount?.id;
-    const previous = accountId && state.sessions?.find(row => row?.end && row.accountId === accountId && dateValue(row.start));
-    lastSession.hidden = !previous || Boolean(state?.running);
-    if (!lastSession.hidden) {
-      const length = durationText(previous.duration);
-      lastSession.textContent = ['上次游玩', shortDate(previous.start), length].filter(Boolean).join(' · ');
-      lastSession.title = [accountName(previous.account), dateTime(previous.start), length].filter(Boolean).join(' · ');
-    }
-    backgrounds.sync();
-    renderSessions(sessions, state?.sessions);
-  };
-  updateVisibleState = sync;
-  sync();
-  newsData().then(data => {
-    if (!host.isConnected) return;
-    renderHomeNews(news, data);
-  }).catch(error => { if (host.isConnected) news.body.replaceChildren(note(errorText(error), 'error')); });
-  screenshots().then(({ items, directoryIssue }) => {
-    if (!host.isConnected) return;
-    shots.body.replaceChildren();
-    if (!items.length) { shots.body.append(emptyAlbum(directoryIssue, true)); return; }
-    const strip = el('div', 'shot-strip');
-    for (let i = 0; i < Math.min(items.length, 2); i++) strip.append(shotTile(items, i, true));
-    shots.body.append(strip);
-  }).catch(error => { if (host.isConnected) shots.body.replaceChildren(note(errorText(error), 'error')); });
+  backgrounds.sync();
 }
 
 function renderSessions(host, rawSessions) {
@@ -810,14 +746,14 @@ function renderSessions(host, rawSessions) {
   host.replaceChildren(head, list);
 }
 
-function articleRow(item, compact = false) {
+function articleRow(item) {
   const url = externalUrl(item.url);
-  const row = el(url ? 'button' : 'div', 'article-row' + (compact ? ' compact-article' : ''));
+  const row = el(url ? 'button' : 'div', 'article-row');
   if (url) {
     row.type = 'button';
     row.addEventListener('click', () => busy(row, () => openExternal(url)));
   }
-  if (!compact && externalUrl(item.image)) {
+  if (externalUrl(item.image)) {
     const image = el('img', 'news-thumb');
     image.src = externalUrl(item.image);
     image.loading = 'lazy';
@@ -831,21 +767,14 @@ function articleRow(item, compact = false) {
   const title = el('span', 'article-title', item.title);
   title.title = String(item.title);
   const day = dateValue(item.date);
-  const date = el('time', 'article-date', day ? (compact ? shortDate(day) : localDay.format(day)) : item.date || '');
+  const date = el('time', 'article-date', day ? localDay.format(day) : item.date || '');
   if (day) date.dateTime = day.toISOString();
-  if (compact) {
-    if (tag) copy.append(tag);
-    copy.append(title);
-    row.append(copy);
-    if (date.textContent) row.append(date);
-  } else {
-    const meta = el('span', 'article-meta');
-    if (tag) meta.append(tag);
-    if (date.textContent) meta.append(date);
-    copy.append(meta, title);
-    row.append(copy);
-    if (url) row.append(icon('external', 17));
-  }
+  const meta = el('span', 'article-meta');
+  if (tag) meta.append(tag);
+  if (date.textContent) meta.append(date);
+  copy.append(meta, title);
+  row.append(copy);
+  if (url) row.append(icon('external', 17));
   return row;
 }
 
@@ -868,8 +797,7 @@ function renderNews(host) {
   const list = el('div', 'news-list');
   panel.append(toolbar, status, filterBar, list);
   host.append(panel);
-  let selected = pendingNewsCategory;
-  pendingNewsCategory = '';
+  let selected = '';
   let rows = [];
   let request = 0;
   const filter = () => {
@@ -923,10 +851,10 @@ function shotUrl(id, thumbnail = false) {
   return (thumbnail ? '/api/media/thumb/' : '/api/media/shot/') + encodeURIComponent(String(id));
 }
 
-function shotTile(items, index, compact = false) {
+function shotTile(items, index) {
   const shot = items[index];
   const name = String(shot.name || '游戏截图');
-  const tile = button(null, null, 'shot-tile' + (compact ? ' compact-shot' : ''), () => openViewer(items, index, '截图大图'));
+  const tile = button(null, null, 'shot-tile', () => openViewer(items, index, '截图大图'));
   tile.setAttribute('aria-label', '查看大图：' + name);
   const imageBox = el('span', 'shot-image');
   const img = el('img');
@@ -946,12 +874,6 @@ function shotTile(items, index, compact = false) {
   const title = el('strong', '', name);
   title.title = name;
   copy.append(title);
-  const taken = compact && dateValue(shot.modified);
-  if (taken) {
-    const stamp = el('time', 'shot-date', shortDate(taken));
-    stamp.dateTime = taken.toISOString();
-    copy.append(stamp);
-  }
   tile.title = [name, dateTime(shot.modified), sizeText(shot.size)].filter(Boolean).join(' · ');
   tile.append(imageBox, copy);
   return tile;
@@ -1497,6 +1419,7 @@ function renderSettings(host) {
 }
 
 buildChrome();
+setupWindowFrame();
 renderPage(false);
 backgrounds.load();
 readState().catch(() => {});
@@ -1509,5 +1432,5 @@ document.addEventListener('visibilitychange', () => {
 });
 window.setInterval(() => {
   if (document.hidden || !state) return;
-  if ((state.running && ['home', 'settings'].includes(currentPage)) || Date.now() - lastStateCheck >= 120000) readState().catch(() => {});
+  if ((state.running && ['home', 'accounts', 'settings'].includes(currentPage)) || Date.now() - lastStateCheck >= 120000) readState().catch(() => {});
 }, 15000);

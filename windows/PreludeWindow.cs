@@ -98,6 +98,67 @@ internal sealed class PreludeWindow : Form
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(IntPtr monitor, int type, out int dpiX, out int dpiY);
 
+    private const int WmSize = 0x0005, WmNcCalcSize = 0x0083, WmSysCommand = 0x0112;
+    private const int ScClose = 0xf060, ScMinimize = 0xf020, ScMaximize = 0xf030, ScRestore = 0xf120;
+    private bool regionsAvailable, homeRequested, immersive, lastMaximized, restoreImmersive;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, int flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hwnd);
+
+    private bool IsHome(string url)
+    {
+        return address.PathAndQuery == "/?window=desktop" && address.Fragment.Length == 0 &&
+               (url == address.AbsoluteUri || url == address.AbsoluteUri + "#home");
+    }
+
+    private void SendFrameState()
+    {
+        if (!acceptsAppearance || closing || !IsHandleCreated || !IsLocalPage(browser.CoreWebView2.Source)) return;
+        lastMaximized = IsZoomed(Handle);
+        browser.CoreWebView2.PostWebMessageAsString(!immersive ? "frame:normal" :
+            lastMaximized ? "frame:maximized" : "frame:active");
+    }
+
+    private void SetImmersive(bool requested)
+    {
+        homeRequested = requested;
+        bool active = requested && regionsAvailable && !SystemInformation.HighContrast;
+        if (immersive == active || !IsHandleCreated || closing) return;
+        immersive = active;
+        // Preserve WS_CAPTION and WS_THICKFRAME, including native snap, shadow and resize handling.
+        if (!SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37)) immersive = false; // SWP_FRAMECHANGED
+        SendFrameState();
+    }
+
+    private void HandleFrameMessage(string json)
+    {
+        if (immersive)
+        {
+            // Only fixed system commands. Never interpret an argument as a native message.
+            int command;
+            if (json == "\"frame:close\"") command = ScClose;
+            else if (json == "\"frame:minimize\"") command = ScMinimize;
+            else if (json == "\"frame:toggle\"") command = IsZoomed(Handle) ? ScRestore : ScMaximize;
+            else return;
+            BeginInvoke((MethodInvoker)delegate {
+                if (immersive && !closing && IsHandleCreated && IsHome(browser.CoreWebView2.Source))
+                    SendMessage(Handle, WmSysCommand, new IntPtr(command), IntPtr.Zero);
+            });
+        }
+    }
+
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+    {
+        // WinForms restores its cached client height using a full title bar. Keep the native outer size.
+        if (restoreImmersive && WindowState == FormWindowState.Normal && specified == BoundsSpecified.All &&
+            width == RestoreBounds.Width && height > RestoreBounds.Height) height = RestoreBounds.Height;
+        if (WindowState == FormWindowState.Normal) restoreImmersive = false;
+        base.SetBoundsCore(x, y, width, height, specified);
+    }
+
     private static int CurrentDpi(IntPtr hwnd)
     {
         try
@@ -163,6 +224,19 @@ internal sealed class PreludeWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == WmSize && message.WParam != IntPtr.Zero && immersive) restoreImmersive = true;
+        if (immersive && message.Msg == WmNcCalcSize && message.WParam != IntPtr.Zero) // WM_NCCALCSIZE
+        {
+            int left = Marshal.ReadInt32(message.LParam), top = Marshal.ReadInt32(message.LParam, 4);
+            base.WndProc(ref message);
+            // Keep Windows’ side and bottom borders. Maximized windows extend beyond the work area.
+            int inset = IsZoomed(message.HWnd) ? Marshal.ReadInt32(message.LParam) - left : (4 * windowDpi + 48) / 96;
+            Marshal.WriteInt32(message.LParam, 4, top + inset);
+            message.Result = IntPtr.Zero;
+            return;
+        }
+        if (immersive && message.Msg == WmSize && message.WParam.ToInt32() != 1 &&
+            lastMaximized != IsZoomed(message.HWnd)) SendFrameState(); // WM_SIZE except SIZE_MINIMIZED
         if (message.Msg == WmReopen)
         {
             if (loaded && !closing && acceptsAppearance && IsLocalPage(browser.CoreWebView2.Source))
@@ -260,6 +334,7 @@ internal sealed class PreludeWindow : Form
     private void RefreshSystemAppearance()
     {
         if (browser == null || closing || IsDisposed) return;
+        if (homeRequested) SetImmersive(true);
         windowsSolid = SystemInformation.HighContrast || !PersonalizationEnabled("EnableTransparency");
         ApplyAppearance();
         if (sentWindowsSolid.HasValue) SendSystemMaterial(browser.CoreWebView2);
@@ -340,6 +415,20 @@ internal sealed class PreludeWindow : Form
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsWebMessageEnabled = true;
             core.Settings.AreHostObjectsAllowed = false;
+            try
+            {
+                core.Settings.IsNonClientRegionSupportEnabled = true;
+                regionsAvailable = core.Settings.IsNonClientRegionSupportEnabled;
+            }
+            catch (NotImplementedException) { }
+            catch (COMException) { }
+            // A hashchange can post a message before WebView2 updates Source. Let the host
+            // track routes after the document has installed its window controls.
+            bool frameReady = false;
+            core.SourceChanged += (s, e) => {
+                if (e.IsNewDocument) frameReady = false;
+                SetImmersive(frameReady && IsHome(core.Source));
+            };
             // This event belongs to the top-level WebView. Ignore messages from superseded documents.
             core.WebMessageReceived += (s, e) => {
                 Uri current;
@@ -347,6 +436,16 @@ internal sealed class PreludeWindow : Form
                     !Uri.TryCreate(core.Source, UriKind.Absolute, out current) || !current.Equals(new Uri(e.Source))) return;
                 string json = e.WebMessageAsJson;
                 if (json.Length > 25) return;
+                if (json.StartsWith("\"frame:", StringComparison.Ordinal))
+                {
+                    if (json == "\"frame:ready\"")
+                    {
+                        frameReady = true;
+                        SetImmersive(IsHome(core.Source));
+                    }
+                    else if (IsHome(e.Source) && IsHome(core.Source)) HandleFrameMessage(json);
+                    return;
+                }
                 Match match = AppearanceMessage.Match(json);
                 if (!match.Success) return;
                 lightTheme = match.Groups[1].Value == "light";
@@ -368,7 +467,8 @@ internal sealed class PreludeWindow : Form
                 if (IsLocalPage(e.Uri))
                 {
                     currentNavigation = e.NavigationId;
-                    acceptsAppearance = false;
+                    acceptsAppearance = frameReady = false;
+                    SetImmersive(false);
                     sentWindowsSolid = null;
                     return;
                 }

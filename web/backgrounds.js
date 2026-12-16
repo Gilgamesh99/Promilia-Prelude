@@ -65,115 +65,33 @@ function catalogue(data) {
     activeId: data.activeId, folder: typeof data.folder === 'string' ? data.folder : ''};
 }
 
-// Measure the real cover, including its rail/viewport breakpoints. On other routes the same .hero
-// rules run inside a clipped ruler occupying the width the home cover would have at that moment.
-function coverGuide(sample, stage, el) {
-  const guide = el('div', 'framing-guide');
+// The home backdrop uses the whole viewport on every route. Scale its real title and
+// bottom shading together with the crop, even when the library opens from settings.
+function coverGuide(sample, el, gameHeading) {
+  const guide = el('div', 'hero framing-guide');
   guide.setAttribute('aria-hidden', 'true');
-  const title = el('span', 'framing-safe-title');
-  const name = document.createTextNode('蓝色星原');
-  const subtitle = el('span', 'framing-safe-subtitle');
-  title.append(name, subtitle);
-  guide.append(title);
-  const rail = el('span', 'framing-rail', '导航');
-  rail.title = '导航覆盖范围';
-  rail.hidden = true;
-  sample.append(guide, rail);
-  let ruler = null, scheduled = 0, closed = false;
-
-  function measureHero() {
-    const live = document.querySelector('#home-stage > .hero');
-    if (live) {
-      ruler?.remove();
-      ruler = null;
-      return live;
-    }
-    if (!ruler) {
-      ruler = el('div', 'framing-ruler');
-      ruler.setAttribute('aria-hidden', 'true');
-      ruler.inert = true;
-      const hero = el('div', 'hero framing-hero');
-      const tools = el('div', 'hero-tools');
-      tools.append(el('span', 'wallpaper-action'));
-      const content = el('div', 'hero-content'), heading = el('div', 'hero-heading');
-      const title = el('div', 'game-title', '蓝色星原');
-      title.append(el('span', 'game-subtitle', '：旅谣'));
-      heading.append(el('div', 'game-wordmark', 'Azur Promilia'), title, el('div', 'game-status', '游戏就绪'));
-      const actions = el('div', 'hero-actions'), split = el('div', 'launch-split');
-      split.append(el('span', 'hero-play', '启动游戏'), el('span', 'launch-options'));
-      actions.append(split);
-      content.append(heading, actions);
-      hero.append(el('div', 'wallpaper framing-aperture'), tools, content);
-      ruler.append(hero);
-      stage.parentElement.append(ruler);
-    }
-    return ruler.firstElementChild;
-  }
-
+  guide.append(gameHeading());
+  sample.append(guide);
+  let pending = 0;
   function measure() {
-    scheduled = 0;
-    if (closed || !sample.getClientRects().length || document.body.classList.contains('viewing-wallpaper')) return;
-    const hero = measureHero();
-    const box = (ruler ? hero.querySelector('.framing-aperture') : stage).getBoundingClientRect();
-    const content = hero.getBoundingClientRect();
+    pending = 0;
     const width = sample.getBoundingClientRect().width;
-    if (!box.width || !box.height || !width) return;
-    sample.style.aspectRatio = box.width + ' / ' + box.height;
-    sample.style.background = getComputedStyle(stage).background;
-    const overlap = Math.max(0, content.left - box.left);
-    const offset = overlap / box.width * 100 + '%';
-    rail.hidden = overlap < 1;
-    rail.style.width = guide.style.left = offset;
-    guide.style.width = content.width + 'px';
-    guide.style.height = content.height + 'px';
-    guide.style.transform = 'scale(' + width / box.width + ')';
-    const mask = getComputedStyle(hero, '::before');
-    guide.style.background = mask.display === 'none' ? 'none' : mask.background;
-    const actualTitle = hero.querySelector('.game-title');
-    title.hidden = !actualTitle;
-    if (actualTitle) {
-      const rect = actualTitle.getBoundingClientRect(), style = getComputedStyle(actualTitle);
-      title.style.left = rect.left - content.left + 'px';
-      title.style.top = rect.top - content.top + 'px';
-      title.style.width = rect.width + 'px';
-      title.style.font = style.font;
-      title.style.letterSpacing = style.letterSpacing;
-      title.style.color = style.color;
-      title.style.textShadow = style.textShadow;
-      name.textContent = actualTitle.firstChild?.textContent || '';
-      const sub = actualTitle.querySelector('.game-subtitle');
-      subtitle.textContent = sub?.textContent || '';
-      if (sub) {
-        const subStyle = getComputedStyle(sub);
-        subtitle.style.font = subStyle.font;
-        subtitle.style.letterSpacing = subStyle.letterSpacing;
-      }
-    }
+    if (!width || !window.innerWidth || !window.innerHeight) return;
+    sample.style.aspectRatio = window.innerWidth + ' / ' + window.innerHeight;
+    guide.style.width = window.innerWidth + 'px';
+    guide.style.height = window.innerHeight + 'px';
+    guide.style.transform = 'scale(' + width / window.innerWidth + ')';
   }
-
   function schedule() {
-    if (!closed && !scheduled) scheduled = requestAnimationFrame(measure);
+    if (!pending) pending = requestAnimationFrame(measure);
   }
-  const resize = window.ResizeObserver ? new ResizeObserver(schedule) : null;
-  resize?.observe(stage.parentElement);
-  resize?.observe(sample);
-  const changes = new MutationObserver(schedule);
-  changes.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme', 'data-rail', 'data-effective-material']});
-  changes.observe(document.body, {attributes: true, attributeFilter: ['data-page']});
-  const host = document.getElementById('home-stage');
-  if (host) changes.observe(host, {childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'hidden']});
+  const resize = new ResizeObserver(schedule);
+  resize.observe(sample);
   window.addEventListener('resize', schedule);
-  document.fonts?.ready.then(schedule);
-  document.fonts?.addEventListener('loadingdone', schedule);
-  schedule();
   return {schedule, close() {
-    closed = true;
-    resize?.disconnect();
-    changes.disconnect();
+    resize.disconnect();
     window.removeEventListener('resize', schedule);
-    document.fonts?.removeEventListener('loadingdone', schedule);
-    cancelAnimationFrame(scheduled);
-    ruler?.remove();
+    cancelAnimationFrame(pending);
   }};
 }
 
@@ -206,7 +124,7 @@ export function showDialog(dialog) {
   });
 }
 
-export function createBackgrounds({api, el, button, iconButton}) {
+export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
   const stage = document.getElementById('wallpaper');
   const ambient = document.getElementById('ambient-art');
   const scene = ambient?.parentElement;
@@ -650,7 +568,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
       return true;
     }).catch(error => {
       if (operation === 'frame' && library !== origin) return false;
-      const reason = {save: '背景选择未保存', frame: '封面取景未保存', folder: '素材目录未更新'}[operation] || '背景库读取失败';
+      const reason = {save: '背景选择未保存', frame: '首页取景未保存', folder: '素材目录未更新'}[operation] || '背景库读取失败';
       requestError = {operation, id: savingId, message: reason + '：' + (error?.message || '请重试。')};
       return false;
     }).finally(() => { operation = savingId = ''; request = null; sync(); });
@@ -716,8 +634,8 @@ export function createBackgrounds({api, el, button, iconButton}) {
     close.focus();
   }
 
-  function previewButton(extra = '') {
-    const view = iconButton('查看完整主视觉', 'magnify', () => openPreview(view), ('wallpaper-action ' + extra).trim());
+  function previewButton() {
+    const view = iconButton('查看完整主视觉', 'magnify', () => openPreview(view), 'wallpaper-action');
     view.dataset.backgroundView = '';
     view.setAttribute('aria-haspopup', 'dialog');
     view.disabled = !current;
@@ -732,21 +650,19 @@ export function createBackgrounds({api, el, button, iconButton}) {
     open.id = 'open-backgrounds-home';
     open.setAttribute('aria-haspopup', 'dialog');
     open.setAttribute('aria-label', '背景库');
-    const name = el('span', 'hero-art-name', current?.item.title || '');
+    const name = el('span', 'sr-only', current?.item.title || '');
     name.id = 'home-art-name';
     name.hidden = !current;
     open.append(name);
     open.setAttribute('aria-describedby', name.id);
-    const view = previewButton('hero-enlarge');
-    view.id = 'view-background-home';
-    bar.append(open, playbackButton(), view);
+    bar.append(open, playbackButton());
     return bar;
   }
 
   function framingPanel() {
     const panel = el('section', 'framing-panel');
     const head = el('div', 'framing-heading');
-    const label = el('h3', '', '封面取景');
+    const label = el('h3', '', '首页取景');
     label.id = 'framing-title';
     panel.setAttribute('aria-labelledby', label.id);
     const tools = el('div', 'background-sample-tools');
@@ -760,7 +676,7 @@ export function createBackgrounds({api, el, button, iconButton}) {
     thumb.alt = ''; thumb.decoding = 'async';
     const empty = el('span', 'framing-empty');
     sample.append(thumb, canvas);
-    const guide = coverGuide(sample, stage, el);
+    const guide = coverGuide(sample, el, gameHeading);
     const marker = el('span', 'framing-marker');
     marker.setAttribute('aria-hidden', 'true');
     marker.hidden = true;

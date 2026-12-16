@@ -71,13 +71,14 @@ function reportFailure(error) {
 
 const composingKey = event => event.isComposing || event.keyCode === 229;
 
-export function createCommands({ trigger, getEntries }) {
+export function createCommands({ trigger, getEntries, prepare }) {
   let current = null;
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-keyshortcuts', 'Control+K Meta+K');
   if (!trigger.hasAttribute('aria-label')) trigger.setAttribute('aria-label', '快速前往');
 
   function open(invoker = trigger) {
+    if (prepare) invoker = prepare(invoker);
     if (otherDialog(current?.dialog)) return false;
     if (current) {
       if (!current.composing) current.input.focus({ preventScroll: true });
