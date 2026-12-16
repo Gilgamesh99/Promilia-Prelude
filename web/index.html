@@ -23,22 +23,21 @@
   <script src="/lifecycle.js" defer></script>
   <script type="module" src="./app.js"></script>
 </head>
-<body data-page="home" data-nav="drawer">
+<body data-page="home" data-nav="compact">
   <div id="window-scene" class="window-scene" aria-hidden="true"><canvas id="ambient-art" width="1" height="1"></canvas></div>
   <a class="skip-link" href="#main">跳至主内容</a>
   <div class="app-shell">
     <aside class="rail" id="sidebar" aria-label="启动器侧栏" tabindex="-1">
       <div class="rail-top">
+        <button class="icon-button rail-toggle" id="toggle-rail" type="button" aria-label="展开侧栏" aria-controls="navigation" aria-expanded="false"></button>
         <a class="brand" href="#home" aria-label="星原序曲首页">
           <span class="brand-emblem" aria-hidden="true"></span>
           <span class="brand-type"><strong>星原序曲</strong><small lang="en">Promilia Prelude</small></span>
         </a>
-        <button class="icon-button rail-toggle" id="toggle-rail" type="button" aria-label="收起侧栏" title="收起侧栏" aria-controls="navigation" aria-expanded="true"></button>
-        <button class="icon-button close-nav" id="close-nav" type="button" aria-label="关闭导航"></button>
       </div>
       <nav class="navigation" id="navigation" aria-label="主导航"></nav>
       <div class="rail-footer">
-        <button class="local-store" id="open-data" type="button" aria-label="打开本地数据目录" title="打开本地数据目录">
+        <button class="local-store" id="open-data" type="button" aria-label="打开本地数据目录">
           <span class="local-mark" aria-hidden="true"></span>
           <span class="local-copy"><strong>本地工作区</strong><small id="app-version">数据目录</small></span>
           <span class="local-open" aria-hidden="true"></span>
@@ -50,13 +49,12 @@
       <main id="main" class="main" tabindex="-1" aria-labelledby="page-title">
         <header class="topbar">
           <div class="page-heading">
-            <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="打开导航" aria-controls="sidebar" aria-expanded="false"></button>
             <h1 id="page-title" tabindex="-1">启程大厅</h1>
           </div>
           <div class="header-meta">
             <button class="quick-trigger" id="open-commands" type="button" aria-label="快速前往" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><span>快速前往</span><kbd>Ctrl K</kbd></button>
-            <button class="icon-button appearance-trigger" id="open-appearance" type="button" aria-label="界面外观" title="界面外观" aria-haspopup="dialog" aria-expanded="false"></button>
-            <button class="account-switch" id="account-switch" type="button" aria-label="管理账号" title="管理账号"></button>
+            <button class="icon-button appearance-trigger" id="open-appearance" type="button" aria-label="界面外观" aria-haspopup="dialog" aria-expanded="false"></button>
+            <button class="account-switch" id="account-switch" type="button" aria-label="管理账号"></button>
           </div>
         </header>
         <div id="service-error" class="service-error" hidden></div>

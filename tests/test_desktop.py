@@ -57,12 +57,12 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(store.settings(), archive["settings"])
 
     def test_appearance_partial_update_reopen_and_archive_compatibility(self):
-        initial = {"theme": "light", "rail": "expanded", "material": "glass"}
+        initial = {"theme": "light", "rail": "compact", "material": "glass"}
         self.assertEqual(self.app.store.appearance(), initial)
         self.app.handle("appearance.set", {"theme": "system"})
-        self.app.handle("appearance.set", {"rail": "compact"})
+        self.app.handle("appearance.set", {"rail": "expanded"})
         chosen = self.app.handle("appearance.set", {"material": "solid"})
-        self.assertEqual(chosen, {"theme": "system", "rail": "compact", "material": "solid"})
+        self.assertEqual(chosen, {"theme": "system", "rail": "expanded", "material": "solid"})
         self.assertEqual(DesktopStore(self.root).appearance(), chosen)
         archive = self.app.handle("backup.export", {})
         self.assertEqual(archive["appearance"], chosen)
@@ -101,7 +101,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(DesktopStore(directory).appearance(), expected | {"theme": theme or "dark"})
 
     def test_concurrent_appearance_updates_preserve_each_field(self):
-        changes = ({"theme": "dark"}, {"rail": "compact"}, {"material": "solid"})
+        changes = ({"theme": "dark"}, {"rail": "expanded"}, {"material": "solid"})
         ready = threading.Barrier(len(changes))
 
         def save(change):
@@ -112,7 +112,7 @@ class DesktopTest(unittest.TestCase):
             for change, saved in zip(changes, pool.map(save, changes)):
                 key, value = next(iter(change.items()))
                 self.assertEqual(saved[key], value)
-        self.assertEqual(DesktopStore(self.root).appearance(), {"theme": "dark", "rail": "compact", "material": "solid"})
+        self.assertEqual(DesktopStore(self.root).appearance(), {"theme": "dark", "rail": "expanded", "material": "solid"})
 
     def test_frame_backup_is_portable_and_rolls_back_all_sections_on_bad_coordinates(self):
         row = next(r for r in website_art.artwork({}, self.root) if r["id"] == "web.abby")
@@ -365,9 +365,9 @@ class DesktopTest(unittest.TestCase):
                     return json.load(response)["data"]
 
             try:
-                expected = {"theme": "light", "rail": "expanded", "material": "glass"}
+                expected = {"theme": "light", "rail": "compact", "material": "glass"}
                 routes = (("/", {}),
-                          ("/?window=desktop", {"theme": "dark", "rail": "compact", "material": "solid"}),
+                          ("/?window=desktop", {"theme": "dark", "rail": "expanded", "material": "solid"}),
                           ("/index.html", {"theme": "system", "material": "glass"}))
                 for route, change in routes:
                     expected.update(change)

@@ -141,14 +141,7 @@ body:not([data-page='home'], .viewing-wallpaper) .canvas {
 .rail :is(.local-store, .icon-button):active:enabled {
   color: var(--on-shell); background: var(--nav-press); box-shadow: inset 0 0 0 1px var(--shell-line);
 }
-.nav-indicator { background: var(--accent); }
 .rail-footer .local-store { border-top-color: var(--shell-line); }
-@media (min-width: 741px) {
-  /* Backdrop filtering makes the rail the containing block of its fixed tooltips. */
-  [data-nav='compact'] .rail { overflow: visible; }
-  [data-nav='compact'] .navigation { min-height: 0; flex-shrink: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-}
-.drawer-open .nav-scrim { clip-path: inset(0 0 0 min(282px, calc(100vw - 44px))); }
 
 .shot-image { box-shadow: inset 0 0 0 1px var(--line); }
 .launch-split {
@@ -156,15 +149,6 @@ body:not([data-page='home'], .viewing-wallpaper) .canvas {
   box-shadow: inset 0 1px rgb(255 255 255 / 72%), 0 2px 9px rgb(29 23 28 / 18%);
 }
 
-body[data-page='home'] .topbar .menu-toggle,
-.hero-tools .wallpaper-action {
-  color: var(--ink); border: 1px solid var(--line); background: var(--toolbar-material);
-  box-shadow: inset 0 1px var(--edge-light), 0 1px 5px var(--shadow);
-  -webkit-backdrop-filter: var(--control-frost); backdrop-filter: var(--control-frost);
-}
-body[data-page='home'] .topbar .menu-toggle:is(:hover, :focus-visible),
-.hero-tools .wallpaper-action:hover:enabled { color: var(--ink); border-color: var(--accent-line); background: var(--panel); }
-.hero-tools .wallpaper-action:active:enabled { color: var(--accent); background: var(--soft); }
 #open-commands.quick-trigger kbd { background: transparent; }
 
 /* The workspace supplies contrast once. Tables, filters and lists share its underlying light. */

@@ -3,6 +3,10 @@
 .scene-frame { position: relative; min-width: 0; }
 .wallpaper { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .wallpaper-media { display: block; width: 100%; height: 100%; object-fit: cover; }
+body:not(.viewing-wallpaper) .wallpaper img.wallpaper-media {
+  object-view-box: var(--art-inset, none);
+  transform-origin: var(--art-anchor, center); transform: var(--art-transform, none);
+}
 body[data-page='home'] .scene-frame > .wallpaper { position: fixed; z-index: -1; }
 body:not([data-page='home'], .viewing-wallpaper) .scene-frame > .wallpaper { visibility: hidden; }
 body[data-page='home'] .window-scene { display: none; }
@@ -10,7 +14,7 @@ body[data-page='home'] .window-scene { display: none; }
 .hero {
   position: relative; isolation: isolate; display: grid; grid-template-columns: auto minmax(0, 1fr);
   align-items: end; align-content: end; gap: 12px 24px; min-width: 0;
-  padding: 80px var(--gutter) clamp(22px, 5vh, 66px); color: #fff;
+  padding: 58px var(--gutter) clamp(22px, 5vh, 66px) calc(var(--rail-width) + var(--gutter)); color: #fff;
 }
 #home-stage .hero { min-height: 100vh; min-height: 100dvh; }
 .hero::before {
@@ -56,8 +60,7 @@ body[data-page='home'] .window-scene { display: none; }
 .launch-menu [role='menuitem']:focus-visible { outline-offset: -2px; }
 .launch-menu [role='menuitem']:active { background: var(--accent-soft); }
 
-.hero-tools { display: none; }
-body[data-page='home'] .hero-tools { display: flex; align-items: center; gap: 6px; }
+.hero-tools { display: contents; }
 .wallpaper-action {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   min-width: 36px; height: 36px; padding: 0 11px; border: 1px solid #d7e5f038; border-radius: var(--control-radius);
@@ -70,18 +73,13 @@ body[data-page='home'] .hero-tools { display: flex; align-items: center; gap: 6p
 .wallpaper-action:focus-visible { outline: 2px solid #94e2fa; outline-offset: 2px; box-shadow: 0 0 0 5px #122033; }
 .wallpaper-action:active:enabled { color: #bcefff; background: #22344a; }
 .wallpaper-action:disabled { opacity: .55; }
-.wallpaper-library-button { min-width: 0; }
-.wallpaper-library-button > span { white-space: nowrap; }
 .wallpaper-play.is-playing > .ui-icon { display: none; }
 .wallpaper-play.is-playing::before { content: ''; width: 10px; height: 12px; border-inline: 3px solid currentColor; }
-@media (hover: none), (pointer: coarse) {
-  .hero-tools .wallpaper-action { min-width: 44px; min-height: 44px; }
-}
 .background-page-note, .hero-media-note { width: fit-content; max-width: 100%; padding: 5px 9px; border-inline-start: 2px solid var(--accent-line); color: var(--ink); background: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
 .background-page-note { margin-block: 6px 12px; }
 body[data-page='home'] .background-page-note { display: none; }
 .hero-media-note { color: var(--media-ink); background: var(--media-surface); }
-.hero > .hero-media-note { position: absolute; inset: max(64px, 15%) auto auto var(--home-edge); max-width: calc(100% - 2 * var(--home-edge)); border-radius: 6px; }
+.hero > .hero-media-note { position: absolute; inset: max(52px, 12%) var(--home-edge) auto calc(var(--rail-width) + var(--home-edge)); border-radius: 6px; }
 .background-page-note[data-tone='error'], .hero-media-note[data-tone='error'] { border-color: var(--danger-line); }
 
 /* The library toolbar stays above the thumbnail grid. A saved card is independent of the displayed frame. */
@@ -168,7 +166,7 @@ body.viewing-wallpaper .wallpaper-media { object-fit: contain; object-position: 
 .preview-title { min-width: 0; max-width: 65%; padding: 6px 10px; border-radius: var(--control-radius); color: var(--media-ink, #f7f4ec); background: var(--media-surface, #252b28ed); font-size: 13px; overflow-wrap: anywhere; }
 
 @media (max-width: 740px) {
-  .hero { grid-template-columns: minmax(0, 1fr); padding-inline: var(--home-edge); }
+  .hero { grid-template-columns: minmax(0, 1fr); padding-inline: calc(var(--icon-rail) + var(--home-edge)) var(--home-edge); }
   .hero-heading { display: none; }
   .hero .game-status { font-size: 12px; }
   .hero-play, .hero .launch-options { min-height: 44px; }
@@ -197,10 +195,6 @@ body.viewing-wallpaper .wallpaper-media { object-fit: contain; object-position: 
   .background-path { flex: 1 1 12em; }
   .background-search { flex-basis: 100%; }
   .background-item-copy { padding: 6px 7px 8px; }
-}
-@media (max-width: 500px) {
-  .wallpaper-library-button { width: 38px; padding: 0; }
-  .wallpaper-library-button > span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .background-item[aria-busy="true"] .background-glyph::before { animation: none; } }
 @media (prefers-contrast: more) {

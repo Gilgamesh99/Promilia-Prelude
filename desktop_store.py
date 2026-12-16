@@ -13,7 +13,7 @@ import toolbox
 
 PATH_KEYS = ("gameDir", "launcherDir", "screenshotDir", "artworkDir")
 BACKUP_FORMAT = "promilia-prelude/backup"
-APPEARANCE = {"theme": ("light", "dark", "system"), "rail": ("expanded", "compact"), "material": ("glass", "solid")}
+APPEARANCE = {"theme": ("light", "dark", "system"), "rail": ("compact", "expanded"), "material": ("glass", "solid")}
 DEFAULT_APPEARANCE = {name: choices[0] for name, choices in APPEARANCE.items()}
 
 

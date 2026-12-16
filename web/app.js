@@ -27,7 +27,7 @@ let appearanceRevision = 0;
 let pendingAppearance = 0;
 let appearanceWrites = Promise.resolve();
 const initialSkin = document.documentElement.dataset;
-let savedAppearance = { theme: initialSkin.mode || 'light', rail: initialSkin.rail || 'expanded', material: initialSkin.material || 'glass' };
+let savedAppearance = { theme: initialSkin.mode || 'light', rail: initialSkin.rail || 'compact', material: initialSkin.material || 'glass' };
 let newsCache;
 let newsCachedAt = 0;
 let newsRequest;
@@ -163,13 +163,7 @@ function applyAppearance(value) {
   if (value.theme) root.dataset.mode = value.theme;
   if (value.rail) root.dataset.rail = value.rail;
   if (value.material) root.dataset.material = value.material;
-  const expanded = root.dataset.rail !== 'compact';
   updateNavMode();
-  const toggle = byId('toggle-rail');
-  const label = expanded ? '收起侧栏' : '展开侧栏';
-  toggle.title = label;
-  toggle.setAttribute('aria-label', label);
-  toggle.setAttribute('aria-expanded', String(expanded));
   for (const option of document.querySelectorAll('.appearance-option')) {
     const selected = option.dataset.mode === root.dataset.mode;
     option.setAttribute('aria-checked', String(selected));
@@ -200,8 +194,8 @@ function changeAppearance(change) {
 function updateChrome() {
   const account = accountName(state?.activeAccount);
   const switcher = byId('account-switch');
-  switcher.title = account ? '当前账号：' + account : '管理账号';
-  switcher.setAttribute('aria-label', switcher.title);
+  switcher.setAttribute('aria-label', account ? '当前账号：' + account : '管理账号');
+  if (currentPage !== 'home') switcher.title = switcher.getAttribute('aria-label');
   switcher.replaceChildren(icon('user', 18));
   switcher.append(el('span', 'header-account-name', account || '管理账号'));
   byId('app-version').textContent = state?.version ? 'v' + String(state.version).replace(/^v/i, '') : '数据目录';
@@ -255,26 +249,26 @@ function emptyState(symbol, title, detail) {
   return block;
 }
 
-// Home uses the same drawer as narrow windows without changing the saved desktop rail.
+// The rail never disappears. Only a narrow window needs a temporary overlay for the labels.
 function updateNavMode() {
-  const drawer = currentPage === 'home' || mediaNarrow.matches;
-  document.body.dataset.nav = drawer ? 'drawer' : document.documentElement.dataset.rail;
-  return drawer;
+  const drawer = document.body.classList.contains('drawer-open');
+  const expanded = mediaNarrow.matches ? drawer : document.documentElement.dataset.rail === 'expanded';
+  document.body.dataset.nav = expanded ? 'expanded' : 'compact';
+  const toggle = byId('toggle-rail');
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.setAttribute('aria-label', expanded ? '收起侧栏' : '展开侧栏');
 }
 
 function showDrawer(open, returnFocus = true) {
-  const drawer = updateNavMode();
-  const shown = open && drawer;
+  const shown = open && mediaNarrow.matches;
   const sidebar = byId('sidebar');
   document.body.classList.toggle('drawer-open', shown);
+  updateNavMode();
   byId('nav-scrim').hidden = !shown;
-  byId('menu-toggle').setAttribute('aria-expanded', String(shown));
-  sidebar.inert = drawer && !shown;
   if (shown) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
   else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
   byId('canvas').inert = shown;
-  if (shown) (sidebar.querySelector('[aria-current="page"]') || byId('close-nav')).focus();
-  else if (returnFocus && drawer) byId('menu-toggle').focus();
+  if (returnFocus) byId('toggle-rail').focus({preventScroll: true});
 }
 
 function navigate(page) {
@@ -284,15 +278,6 @@ function navigate(page) {
     return;
   }
   location.hash = page;
-}
-
-function positionNavIndicator() {
-  const nav = byId('navigation');
-  const selected = nav.querySelector('[aria-current="page"]');
-  if (!selected) return;
-  const box = selected.getBoundingClientRect();
-  const center = box.top - nav.getBoundingClientRect().top + box.height / 2;
-  nav.style.setProperty('--indicator-y', center + 'px');
 }
 
 function commandEntries() {
@@ -313,7 +298,7 @@ function commandEntries() {
   }));
   return routes.concat([
     {id: 'wallpapers', label: '打开背景库', group: '常用操作', icon: 'shots', keywords: ['壁纸', '封面', 'bei jing ku', 'bi zhi', 'background'],
-      run: () => backgrounds.openLibrary(byId(currentPage === 'home' ? 'open-backgrounds-home' : 'open-commands'))},
+      run: () => backgrounds.openLibrary(byId('open-backgrounds-home'))},
     {id: 'appearance', label: '切换界面外观', group: '常用操作', icon: 'appearance', keywords: ['主题', '深色', '浅色', '跟随系统', '磨砂', '实色', '窗口材质', 'jie mian wai guan', 'wai guan', 'mo sha', 'theme', 'glass'],
       run: () => settingsFocus('.appearance-option[aria-checked="true"]')},
     {id: 'game-path', label: '定位游戏目录', group: '常用操作', icon: 'locate', keywords: ['安装路径', 'ding wei you xi mu lu', 'lu jing', 'install'],
@@ -360,11 +345,10 @@ function buildChrome() {
   const commandsTrigger = byId('open-commands');
   commandsTrigger.prepend(icon('search', 17));
   if (/Mac|iPhone|iPad/.test(navigator.platform)) commandsTrigger.querySelector('kbd').textContent = '⌘ K';
-  commandsTrigger.title = '快速前往 · ' + commandsTrigger.querySelector('kbd').textContent;
   createCommands({trigger: commandsTrigger, getEntries: commandEntries, prepare(invoker) {
-    if (currentPage !== 'home' || !document.body.classList.contains('drawer-open') || byId('appearance-flyout')) return invoker;
+    if (!document.body.classList.contains('drawer-open') || byId('appearance-flyout')) return invoker;
     showDrawer(false);
-    return byId('menu-toggle');
+    return byId('toggle-rail');
   }});
   const brand = el('img', 'brand-mark');
   brand.alt = '';
@@ -372,38 +356,34 @@ function buildChrome() {
   brand.addEventListener('error', () => document.querySelector('.brand-emblem').replaceChildren(icon('compass', 34)), { once: true });
   document.querySelector('.brand-emblem').append(brand);
   document.querySelector('.brand').addEventListener('click', () => {
-    if (currentPage === 'home' && document.body.classList.contains('drawer-open')) showDrawer(false);
+    if (document.body.classList.contains('drawer-open')) showDrawer(false);
   });
   document.querySelector('.local-mark').append(icon('archive', 20));
   document.querySelector('.local-open').append(icon('external', 15));
   const nav = byId('navigation');
-  const indicator = el('span', 'nav-indicator');
-  indicator.setAttribute('aria-hidden', 'true');
-  nav.append(indicator);
-  const groups = [['工作台', ['home', 'news', 'shots', 'tools', 'settings']], ['旅途记录', ['accounts', 'observations', 'events', 'dust']]];
+  const groups = [['工作台', ['home', 'news', 'shots', 'tools']], ['旅途记录', ['observations', 'events', 'dust']],
+    ['', ['accounts', 'settings']]];
   for (const [label, entries] of groups) {
     const group = el('div', 'nav-group');
-    const heading = el('p', 'nav-label', label);
-    group.append(heading);
+    if (label) group.append(el('p', 'nav-label', label));
     for (const page of entries) {
       const link = el('a', 'nav-link');
       link.href = '#' + page;
       link.dataset.page = page;
-      link.title = pages[page][1];
-      link.dataset.label = pages[page][1];
       link.setAttribute('aria-label', pages[page][1]);
-      link.append(icon(page, 20), el('span', '', pages[page][0]));
+      link.append(icon(page === 'shots' ? 'camera' : page, 20), el('span', '', pages[page][0]));
       link.addEventListener('click', () => {
         if (page === currentPage && document.body.classList.contains('drawer-open')) showDrawer(false);
       });
       group.append(link);
+      if (page === 'home') group.append(backgrounds.toolsBar());
     }
     nav.append(group);
   }
   nav.addEventListener('keydown', event => {
     const link = event.target.closest('.nav-link');
     if (!link || event.altKey || event.ctrlKey || event.metaKey) return;
-    const links = Array.from(nav.querySelectorAll('.nav-link'));
+    const links = Array.from(nav.querySelectorAll('.nav-link:not([hidden])'));
     const index = links.indexOf(link);
     let target;
     switch (event.key) {
@@ -416,31 +396,32 @@ function buildChrome() {
     event.preventDefault();
     links[target].focus();
   });
-  new ResizeObserver(positionNavIndicator).observe(nav);
-  document.fonts.ready.then(positionNavIndicator);
   const toggleRail = byId('toggle-rail');
-  toggleRail.append(icon('sidebar', 18));
-  toggleRail.addEventListener('click', () => changeAppearance({ rail: document.documentElement.dataset.rail === 'compact' ? 'expanded' : 'compact' }));
+  toggleRail.append(icon('menu', 19));
+  toggleRail.addEventListener('click', () => {
+    const compact = document.body.dataset.nav === 'compact';
+    if (mediaNarrow.matches) showDrawer(compact);
+    else changeAppearance({ rail: compact ? 'expanded' : 'compact' });
+  });
   applyAppearance(savedAppearance);
-  const menu = byId('menu-toggle');
-  menu.append(icon('menu', 21));
-  menu.addEventListener('click', () => showDrawer(true));
-  menu.after(backgrounds.toolsBar());
-  byId('close-nav').append(icon('close', 19));
-  byId('close-nav').addEventListener('click', () => showDrawer(false));
   byId('nav-scrim').addEventListener('click', () => showDrawer(false));
   const resizeDrawer = () => {
-    if (currentPage === 'home') return;
-    const hidFocus = byId('sidebar').contains(document.activeElement);
-    showDrawer(false, hidFocus);
-    positionNavIndicator();
+    const focused = document.activeElement;
+    const inRail = byId('sidebar').contains(focused);
+    showDrawer(false, false);
+    if (inRail && !focused.getClientRects().length) toggleRail.focus();
   };
   if (mediaNarrow.addEventListener) mediaNarrow.addEventListener('change', resizeDrawer);
   else mediaNarrow.addListener(resizeDrawer);
   document.addEventListener('keydown', event => {
-    if (!document.body.classList.contains('drawer-open')) return;
-    if (event.key === 'Escape' && !byId('appearance-flyout')) { showDrawer(false); return; }
-    if (event.key !== 'Tab') return;
+    const drawer = document.body.classList.contains('drawer-open');
+    if (!['Escape', 'Tab'].includes(event.key) || byId('appearance-flyout') || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape' && document.body.dataset.nav === 'expanded' && byId('sidebar').contains(event.target)) {
+      if (drawer) showDrawer(false);
+      else { toggleRail.focus(); changeAppearance({rail: 'compact'}); }
+      return;
+    }
+    if (!drawer || event.key !== 'Tab') return;
     const stops = Array.from(byId('sidebar').querySelectorAll('a[href], button:not(:disabled)'))
       .filter(control => control.getClientRects().length > 0);
     const first = stops[0];
@@ -466,8 +447,13 @@ function renderPage(focus = true) {
   currentPage = Object.prototype.hasOwnProperty.call(pages, route) ? route : 'home';
   document.body.dataset.page = currentPage;
   const actions = document.querySelector('.header-meta');
-  if (currentPage === 'home') byId('navigation').before(actions);
+  const home = currentPage === 'home';
+  if (home) byId('navigation').before(actions);
   else document.querySelector('.topbar').append(actions);
+  for (const control of actions.querySelectorAll(':scope > button[aria-label]')) {
+    if (home) control.removeAttribute('title');
+    else control.title = control.getAttribute('aria-label');
+  }
   if (currentPage !== 'settings') pendingSettingsFocus = '';
   updateVisibleState = null;
   updates.detach();
@@ -486,7 +472,6 @@ function renderPage(focus = true) {
     else link.removeAttribute('aria-current');
   }
   showDrawer(false, false);
-  positionNavIndicator();
   if (focus) { byId('page-title').focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
   try {
     if (currentPage === 'home') renderHome(host);

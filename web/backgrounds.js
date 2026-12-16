@@ -19,18 +19,60 @@ function positionFrame(node, point) {
   node.style.setProperty('--cover-focus-y', point.y + '%');
 }
 
-// Keep the whole source in its native proportions. CSS crops this still exactly like the resident media.
+// Launcher art can have a transparent title strip with a few details poking into it.
+// Inspect a small alpha mask once, not the full-resolution bitmap on each resize.
+const coverBounds = new WeakMap();
+function prepareImage(image) {
+  const size = 256;
+  const mask = document.createElement('canvas');
+  mask.width = mask.height = size;
+  const context = mask.getContext('2d');
+  let pixels;
+  try {
+    context.drawImage(image, 0, 0, size, size);
+    pixels = context.getImageData(0, 0, size, size).data;
+  } catch { return; }
+  // Ignore the outer sixth at both ends so a perpendicular border cannot hide this edge.
+  const limit = Math.floor(size / 6), span = size - 2 * limit;
+  function inset(start, step, across) {
+    for (let line = 0; line < limit; line++) {
+      let alpha = 0;
+      for (let i = limit; i < size - limit; i++) alpha += pixels[4 * (start + line * step + i * across) + 3];
+      if (alpha > span * 225) return line ? line + 1 : 0;
+      if (!line && alpha > span * 64) return 0;
+    }
+    return 0;
+  }
+  const top = inset(0, size, 1), bottom = inset(size * (size - 1), -size, 1);
+  const left = inset(0, 1, size), right = inset(size - 1, -1, size);
+  if (!(top || right || bottom || left)) return;
+  const width = size - left - right, height = size - top - bottom;
+  coverBounds.set(image, {x: left / size, y: top / size, w: width / size, h: height / size});
+  const pct = n => n / size * 100 + '%';
+  image.style.setProperty('--art-inset', `inset(${pct(top)} ${pct(right)} ${pct(bottom)} ${pct(left)})`);
+  if (!CSS.supports('object-view-box', 'inset(1%)')) {
+    // Anchor the opposite edge when the browser cannot crop the source directly.
+    image.style.setProperty('--art-transform', `scale(${size / Math.min(width, height)})`);
+    const origin = (a, b) => a === b ? '50%' : a / (a + b) * 100 + '%';
+    image.style.setProperty('--art-anchor', `${origin(left, right)} ${origin(top, bottom)}`);
+  }
+}
+
+// The transition still, framing preview and ambient light all use the same visible area.
 function copyFrame(source, canvas, maxEdge) {
   const width = source?.naturalWidth || source?.videoWidth || source?.width;
   const height = source?.naturalHeight || source?.videoHeight || source?.height;
   if (!width || !height) return false;
-  const scale = Math.min(1, maxEdge / Math.max(width, height));
-  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  const bounds = coverBounds.get(source);
+  const x = bounds ? bounds.x * width : 0, y = bounds ? bounds.y * height : 0;
+  const sw = bounds ? bounds.w * width : width, sh = bounds ? bounds.h * height : height;
+  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale)), h = Math.max(1, Math.round(sh * scale));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   try {
     const context = canvas.getContext('2d');
     context.clearRect(0, 0, w, h);
-    context.drawImage(source, 0, 0, w, h);
+    context.drawImage(source, x, y, sw, sh, 0, 0, w, h);
     return true;
   } catch { return false; }
 }
@@ -370,7 +412,9 @@ export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
     for (const control of document.querySelectorAll('[data-background-play]')) {
       control.hidden = target?.kind !== 'video';
       const label = pause ? '暂停动态背景' : '播放动态背景';
-      control.title = label;
+      const caption = control.querySelector('span');
+      if (caption) setText(caption, label);
+      else control.title = label;
       control.setAttribute('aria-label', label);
       control.classList.toggle('is-playing', pause);
     }
@@ -379,7 +423,6 @@ export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
     if (artName) {
       setText(artName, current?.item.title || '');
       artName.hidden = !current;
-      artName.parentElement.title = current ? '背景库 · ' + current.item.title : '背景库';
     }
     for (const note of document.querySelectorAll('[data-background-note]')) {
       const error = requestError?.operation === 'frame' ? null : requestError;
@@ -500,7 +543,7 @@ export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
           node.ontimeupdate = () => refreshVideoScene(node, true);
           node.onseeked = node.onpause = () => { refreshVideoScene(node); sync(); };
           node.onplaying = sync;
-        }
+        } else prepareImage(node);
         mediaNote = statusFor(item);
         display(item, node);
         if (isVideo) play(item, node);
@@ -646,7 +689,7 @@ export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
     const bar = el('div', 'hero-tools');
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', '背景工具');
-    const open = button('背景库', 'shots', 'wallpaper-action wallpaper-library-button', () => openLibrary(open));
+    const open = button('背景库', 'shots', 'nav-link', () => openLibrary(open));
     open.id = 'open-backgrounds-home';
     open.setAttribute('aria-haspopup', 'dialog');
     open.setAttribute('aria-label', '背景库');
@@ -655,7 +698,10 @@ export function createBackgrounds({api, el, button, iconButton, gameHeading}) {
     name.hidden = !current;
     open.append(name);
     open.setAttribute('aria-describedby', name.id);
-    bar.append(open, playbackButton());
+    const play = button('播放动态背景', 'play', 'nav-link wallpaper-play', togglePlay);
+    play.dataset.backgroundPlay = '';
+    play.hidden = true;
+    bar.append(open, play);
     return bar;
   }
 

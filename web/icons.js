@@ -4,6 +4,7 @@ const paths = {
   home: '<path d="m3 10 8-6.8a1.55 1.55 0 0 1 2 0l8 6.8"/><path d="M5.5 9.1v10a1.4 1.4 0 0 0 1.4 1.4H10v-6h4v6h3.1a1.4 1.4 0 0 0 1.4-1.4v-10"/>',
   news: '<path d="M5 4.5h12.4a1 1 0 0 1 1 1V19a1.6 1.6 0 0 1-1.6 1.6H6.3a2 2 0 0 1-2-2V5.2a.7.7 0 0 1 .7-.7Z"/><path d="M18.5 8H21v10.6a2 2 0 0 1-2 2h-2M7.5 8h7.7M7.5 16.8h7.7M12.4 11.2h2.8M12.4 13.5h2.8"/><path d="M7.5 11.2h2.6v3H7.5z"/>',
   shots: '<rect x="3" y="5.2" width="18" height="14.8" rx="2.7"/><circle cx="8.1" cy="10" r="1.55"/><path d="m3.6 17.5 4.9-4.2 3.15 2.5 4.25-4.6 4.7 4.9"/>',
+  camera: '<path d="M3 9a2 2 0 0 1 2-2h2.4l1.7-2.5h5.8L16.6 7H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
   sidebar: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M9 5v14"/>',
   appearance: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor" stroke="none"/>',
   settings: '<path d="M4 6h6m4 0h6M4 12h11m4 0h1M4 18h2m4 0h10"/><circle cx="12" cy="6" r="2.1"/><circle cx="17" cy="12" r="2.1"/><circle cx="8" cy="18" r="2.1"/>',
