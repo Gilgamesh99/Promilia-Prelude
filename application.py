@@ -22,7 +22,8 @@ DISCOVERY_KEYS = ("gameDir", "launcherDir", "screenshotDir")
 
 
 class Application:
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, *, offline=False):
+        self.offline = offline
         self.data_dir = Path(data_dir)
         self.store = DesktopStore(self.data_dir)
         self.backgrounds = BackgroundLibrary(self.data_dir / "Backgrounds")
@@ -59,7 +60,8 @@ class Application:
 
     def state(self, refresh=False):
         snapshot = self.store.state_snapshot()
-        return snapshot | {"version": VERSION, "platform": platform.system(), "dataDir": str(self.data_dir),
+        return snapshot | {"version": VERSION, "offline": self.offline,
+                           "platform": platform.system(), "dataDir": str(self.data_dir),
                            "game": self.installation(snapshot["settings"], refresh), "running": self.running()}
 
     def watch(self, process, session):
@@ -149,7 +151,10 @@ class Application:
     def background_catalog(self, refresh=False):
         settings = self.store.settings()
         installation = self.installation(settings, refresh)
-        return self.backgrounds.catalog(installation | {"artworkDir": settings["artworkDir"]}, refresh)
+        rows = self.backgrounds.catalog(installation | {"artworkDir": settings["artworkDir"]}, refresh)
+        if self.offline:
+            return {key: row for key, row in rows.items() if "path" in row}
+        return rows
 
     def background_listing(self, action, payload):
         if not isinstance(payload, dict):
@@ -194,6 +199,8 @@ class Application:
         if action == "state":
             return self.state(bool(payload.get("refresh")))
         if action.startswith("updates."):
+            if self.offline and action not in ("updates.status", "updates.recover", "updates.clear"):
+                raise ValueError("离线模式下无法检查、下载或安装游戏更新。")
             return self.updates.handle(action.removeprefix("updates."), payload)
         if action == "backgrounds.cache":
             rows = self.background_catalog()
@@ -214,6 +221,8 @@ class Application:
         if action == "launch":
             return self.launch(payload.get("target"))
         if action == "news":
+            if self.offline:
+                return {"items": [], "offline": True, "message": "离线模式下不加载新闻和封面。"}
             return news.get_news(self.data_dir, bool(payload.get("refresh")))
         if action == "screenshots":
             return game.screenshots(self.gallery_settings())

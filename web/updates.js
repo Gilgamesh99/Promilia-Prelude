@@ -28,7 +28,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   // checkedAt belongs to the long-lived local service. Every new window needs a fresh
   // catalog, but a check or transfer already in progress must be reattached, not restarted.
   function checkIfDue(maxAge = interval) {
-    if (pending || confirming || data.busy || data.phase === 'recovery' ||
+    if (state?.offline || pending || confirming || data.busy || data.phase === 'recovery' ||
         !state?.game?.gameExe || !state.game.launcherExe) return;
     if (preloaded() || problem || (data.error && !data.target)) maxAge = Math.min(maxAge, shortInterval);
     if (lastCheck === null || Date.now() - lastCheck >= maxAge) request('check');
@@ -130,7 +130,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
     if (action === 'pause') return request('pause');
     const prompts = {
       install: {heading: '安装正式版更新？', subject: '正式版 ' + target, label: '确认安装', symbol: 'download',
-        detail: '请先关闭游戏和官方启动器。安装会替换游戏文件，完成前请勿退出星原序曲。'},
+        detail: '请先关闭游戏和官方启动器。安装会替换游戏文件，并同步注册表中与该目录匹配的已有游戏版本记录。完成前请勿退出星原序曲。'},
       clear: {heading: '清除已下载的文件？', subject: '下载缓存 ' + bytes(data.cached), label: '确认清除', symbol: 'archive',
         detail: '未安装的文件会被删除，下次更新需要重新下载。已安装的游戏不受影响。'},
       recover: {heading: '恢复中断前的游戏文件？', subject: '上次安装未完成', label: '确认恢复', symbol: 'refresh',
@@ -182,6 +182,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   }
 
   function homeStatus() {
+    if (state?.offline) return '离线模式';
     if (checking()) return '正在检查版本…';
     if (data.kind === 'update') return data.canInstall ? '可安装更新' : '有新版本';
     if (data.kind === 'preload' && data.canStart && data.phase === 'idle') return '可预下载';
@@ -264,6 +265,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   function statusText() {
     if (!state) return '正在读取安装状态…';
     if (launchLock()) return launchLock();
+    if (state.offline && !data.busy && !data.error) return '离线模式';
     if (!state.game?.gameExe) return '尚未定位游戏';
     if (!state.game.launcherExe) return '尚未定位官方启动器';
     if (checking()) return phases.checking;
@@ -277,6 +279,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   function hint() {
     if (writing.includes(data.phase)) return '完成前请勿启动游戏或退出星原序曲。';
     if (data.phase === 'recovery') return '请先关闭游戏和官方启动器，再恢复上次安装前的文件。';
+    if (state?.offline) return '如需检查更新，请完全退出后去掉 --offline 参数重新启动。';
     if (!state?.game?.gameExe) return '请选择游戏安装目录，保存后会自动检查版本。';
     if (!state.game.launcherExe) return '检查更新需要官方启动器组件。请定位官方启动器目录并保存。';
     if (preloaded()) return '正式版发布后，首页会在自动检查时显示可用的安装或更新操作。';
@@ -288,7 +291,8 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
   }
 
   function panel() {
-    const section = settingsSection('download', '游戏版本管理', '打开星原序曲时自动检查游戏版本。可用的更新和预下载会显示在首页。');
+    const section = settingsSection('download', '游戏版本管理', state?.offline ? '本次仅使用本机资源，可清除下载缓存或恢复中断的安装。' :
+      '打开星原序曲时自动检查游戏版本。可用的更新和预下载会显示在首页。');
     section.id = 'game-updates';
     section.tabIndex = -1;
     section.setAttribute('aria-label', '游戏版本管理');
@@ -339,7 +343,7 @@ export function createUpdates({api, el, button, notify, errorText, dateTime, siz
       issue.toggleAttribute('hidden', !error);
       if (error) setText(issue, error);
       action.paint(primary());
-      check.toggleAttribute('hidden', !game?.gameExe || !game.launcherExe || Boolean(launchLock()));
+      check.toggleAttribute('hidden', Boolean(state?.offline || !game?.gameExe || !game.launcherExe || launchLock()));
       check.toggleAttribute('disabled', Boolean(data.busy || disabled('check')));
       clear.toggleAttribute('hidden', !data.canClear || Boolean(launchLock()));
       clear.toggleAttribute('disabled', disabled('clear'));

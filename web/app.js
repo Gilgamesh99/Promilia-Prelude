@@ -886,6 +886,11 @@ function renderNews(host) {
     try {
       const data = await newsData(force);
       if (active !== request || !host.isConnected) return;
+      if (data?.offline) {
+        refreshNews.hidden = true;
+        list.replaceChildren(emptyState('news', '离线模式', data.message));
+        return;
+      }
       rows = (Array.isArray(data?.items) ? data.items : []).filter(row => row?.title);
       sourceUrl = externalUrl(data?.sourceUrl);
       goSource.hidden = !sourceUrl;

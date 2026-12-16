@@ -9,6 +9,8 @@
 <p align="center">
   <a href="https://github.com/Gilgamesh99/Promilia-Prelude/releases/latest/download/PromiliaPrelude.exe"><strong>下载 Windows 版</strong></a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="PRIVACY.md">隐私政策</a> ·
+  <a href="docs/CODE_SIGNING.md">Code signing policy</a> ·
   <a href="https://github.com/Gilgamesh99/Promilia-Prelude/issues">问题反馈</a>
 </p>
 
@@ -19,6 +21,8 @@
 ## 开始使用
 
 便携版适用于 **Windows 10 / 11 x64**。[最新发行页](https://github.com/Gilgamesh99/Promilia-Prelude/releases/latest)提供程序和 [SHA-256 校验清单](https://github.com/Gilgamesh99/Promilia-Prelude/releases/latest/download/SHA256SUMS.txt)。
+
+**下载前请注意**　当前公开版本未签名。项目计划申请 SignPath Foundation 提供的开源签名服务，详情见 [Code signing policy](docs/CODE_SIGNING.md)。默认启动可能联网加载新闻和官网背景。主分支还会检查游戏版本，可在启动前选择离线模式。见[隐私政策](PRIVACY.md)。
 
 1. 双击 `PromiliaPrelude.exe` 即可运行。若系统缺少 WebView2 运行时，界面会在默认浏览器中打开。
 2. 如果首页显示「定位游戏」，点击后选择包含 `AzurPromilia.exe` 的文件夹，再点「保存设置」。
@@ -36,6 +40,12 @@
 | 单文件便携版 | 直接运行 `preview/PromiliaPrelude.exe`。首次打开会在本机准备运行文件。以后会逐个校验，缺失或损坏时重新解包。 |
 
 两种版本都包含游戏更新所需的运行组件。系统临时目录不可写时，星原序曲会改用数据目录下的 `Temp`，不会改变系统设置。便携版按构建内容保存 `Runtime` 缓存。退出所有启动器窗口后可以删除这份缓存，下次打开时会重新生成。
+
+### 离线使用与卸载
+
+主分支测试版可在程序目录中运行 `.\PromiliaPrelude.exe --offline`，本次启动不加载新闻和官网背景，也不检查、下载或安装游戏更新。切换模式前请完全退出原来的窗口。自行打开的网站、游戏和官方启动器仍可联网。
+
+卸载前请先恢复中断的游戏安装、清除不需要的下载缓存，然后退出启动器。删除程序和普通版配套的 `runtime` 即可。档案和缓存会留在本机，若需一并移除，请先备份并按[数据清除说明](PRIVACY.md#数据保留和卸载)操作。
 
 ## 游戏更新和预下载
 
@@ -115,7 +125,7 @@ py -3.12 tests/check_desktop_layout.py
 <details>
 <summary>Windows 发行签名与验证</summary>
 
-默认构建未签名。文件属性中的开发者和版权信息用于识别项目，无法证明发布者身份。只有 Windows 验证通过的数字签名才能确认签名人。即使已签名，新发布的文件仍可能触发 [Microsoft Defender SmartScreen 信誉提示](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)。
+默认构建未签名。文件属性中的产品名和版权信息用于识别项目，无法证明发布者身份。只有 Windows 验证通过的数字签名才能确认签名人。即使已签名，新发布的文件仍可能触发 [Microsoft Defender SmartScreen 信誉提示](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)。
 
 发行方可安装 Windows SDK 的 x64 SignTool，使用已获授权且带私钥的受信任代码签名证书。在当前构建进程设置以下环境变量后运行 `py -3.12 build.py`。
 

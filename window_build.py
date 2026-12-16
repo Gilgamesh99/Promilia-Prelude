@@ -56,7 +56,6 @@ def assembly_info(work: Path) -> Path:
 [assembly: AssemblyFileVersion("{version.VERSION}.0")]
 [assembly: AssemblyInformationalVersion("{version.VERSION}")]
 [assembly: AssemblyProduct("{version.PRODUCT_NAME}")]
-[assembly: AssemblyCompany("{version.DEVELOPER}")]
 [assembly: AssemblyCopyright("{version.COPYRIGHT}")]
 ''', encoding="utf-8")
     return source

@@ -20,6 +20,28 @@ import thumbnails
 
 
 class StartupTests(unittest.TestCase):
+    def test_offline_is_per_launch_and_allows_local_maintenance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Application(folder, offline=True)
+            rows = {"web.test": {"url": "https://example.invalid/test"}, "local": {"path": "photo.png"}}
+            with (patch.object(app, "installation", return_value={}),
+                  patch.object(app.backgrounds, "catalog", return_value=rows),
+                  patch("news.get_news") as news, patch.object(app.updates, "handle") as updates):
+                self.assertTrue(app.state()["offline"])
+                self.assertEqual(app.handle("news", {"refresh": True})["items"], [])
+                news.assert_not_called()
+                self.assertEqual(list(app.background_catalog()), ["local"])
+                with self.assertRaises(FileNotFoundError):
+                    app.background_file("web.test")
+                for action in ("check", "start", "install"):
+                    with self.assertRaisesRegex(ValueError, "离线模式"):
+                        app.handle("updates." + action, {})
+                updates.assert_not_called()
+                for action in ("status", "recover", "clear"):
+                    app.handle("updates." + action, {})
+                    updates.assert_called_with(action, {})
+            self.assertFalse(Application(folder).offline)
+
     def test_export_failure_preserves_original_and_cleans_up(self):
         with tempfile.TemporaryDirectory() as folder:
             dest = Path(folder) / "备份.json"
@@ -101,6 +123,19 @@ class GalleryTests(unittest.TestCase):
         with self.conn.getresponse() as response:
             self.assertEqual(response.status, status)
             return response.read()
+
+    def test_offline_does_not_reactivate_online_instance_or_load_remote_images(self):
+        port_file = self.root / "instance.port"
+        port_file.write_text(str(self.server.server_port), encoding="ascii")
+        with self.assertRaisesRegex(RuntimeError, "离线模式"):
+            launcher.existing_url(port_file, offline=True)
+        self.app.offline = True
+        self.assertEqual(launcher.existing_url(port_file, offline=True), self.server.url)
+        self.conn.request("GET", "/")
+        with self.conn.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertNotIn("https:", response.getheader("Content-Security-Policy"))
+            response.read()
 
     def test_gallery_preview_reuses_only_matching_original(self):
         path = self.root / "shot.png"

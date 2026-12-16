@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from version import COPYRIGHT, DEVELOPER, PRODUCT_NAME, VERSION
+from version import COPYRIGHT, PRODUCT_NAME, VERSION
 from window_build import EXE_NAME, _build_lock, _sha256, assembly_info, build_window
 from windows_signing import configured_signer
 
@@ -54,6 +54,8 @@ def build_core(root: Path, work: Path, output: Path):
               "icons.js", "appearance.js", "type.css", "material.css", "polish.css", "icon.svg",
               "toolbox.js", "toolbox.css", "tool_page.js", "tool_page.css", "tool-art.svg")
     bundle = ["--add-data", str(native_host) + ":window_runtime", "--add-data", "LICENSE:.",
+              "--add-data", str(Path(sys.base_prefix) / "LICENSE.txt") + ":python",
+              "--add-data", "docs/THIRD-PARTY-NOTICES.txt:.", "--add-data", "PRIVACY.md:.",
               "--add-data", "game_catalog.cjs:.",
               "--add-data", str(runtime / "node.exe") + ":game_runtime",
               "--add-data", str(runtime / "LICENSE") + ":game_runtime",
@@ -66,7 +68,6 @@ def build_core(root: Path, work: Path, output: Path):
         ffi=FixedFileInfo(filevers={version_tuple}, prodvers={version_tuple},
             mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
         kids=[StringFileInfo([StringTable('080404B0', [
-            StringStruct('CompanyName', {DEVELOPER!r}),
             StringStruct('LegalCopyright', {COPYRIGHT!r}),
             StringStruct('FileDescription', '星原序曲 · 启动器核心服务'),
             StringStruct('ProductName', {PRODUCT_NAME!r}),

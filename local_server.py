@@ -137,8 +137,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        remote_images = "" if getattr(self.server.app, "offline", False) else " https:"
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "img-src 'self' data: blob: https:; media-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+                         f"img-src 'self' data: blob:{remote_images}; media-src 'self'; font-src 'self'; "
+                         "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
         for name, value in extra:
             self.send_header(name, value)
         self.end_headers()
@@ -231,7 +233,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = unquote(urlsplit(self.path).path)
             if path == "/health":
-                self.send_json(200, {"app": "promilia-prelude", "pid": os.getpid()})
+                self.send_json(200, {"app": "promilia-prelude", "pid": os.getpid(),
+                                     "offline": getattr(self.server.app, "offline", False)})
                 return
             if path in ("/", "/index.html"):
                 template = (self.server.web_root / "index.html").read_text(encoding="utf-8")

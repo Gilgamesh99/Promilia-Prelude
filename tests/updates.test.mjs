@@ -9,7 +9,7 @@ const preload = {...current, kind: 'preload', target: '1.0.0.2', canStart: true}
 const live = {...preload, kind: 'update', released: preload.target};
 
 // The service survives page reloads and can have an active worker when a new view connects.
-function open(t, cached, catalog, installation = game) {
+function open(t, cached, catalog, installation = game, offline = false) {
   const host = new EventTarget();
   globalThis.window = Object.assign(new EventTarget(), {chrome: {webview: host}});
   globalThis.document = new EventTarget();
@@ -25,10 +25,21 @@ function open(t, cached, catalog, installation = game) {
       return service.status;
     }
   });
-  updates.sync({game: installation});
+  updates.sync({game: installation, offline});
   return {updates, service, calls, poll: () => poll(),
     reopen: () => host.dispatchEvent(new MessageEvent('message', {data: 'window:reopen'}))};
 }
+
+test('offline launches only read local status even after reconnecting or reopening', async t => {
+  const {updates, calls, reopen} = open(t, current, live, game, true);
+  await settle();
+  reopen();
+  window.dispatchEvent(new Event('online'));
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+  assert.equal(updates.homeStatus(), '离线模式');
+  assert.deepEqual(calls, ['updates.status']);
+});
 
 test('opening ignores cached check time and coalesces overlapping wake signals', async t => {
   const {updates, calls, service, reopen} = open(t, {...current, checkedAt: Date.now()}, preload);

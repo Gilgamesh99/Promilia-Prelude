@@ -41,7 +41,7 @@ def instance_lock(directory):
         yield True
 
 
-def existing_url(port_file):
+def existing_url(port_file, *, offline=False):
     # A second click can arrive while the first instance is still opening SQLite.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(24):
@@ -52,6 +52,8 @@ def existing_url(port_file):
                 with opener.open(url + "/health", timeout=0.75) as response:
                     health = json.load(response)
                     if health.get("app") == "promilia-prelude":
+                        if offline and not health.get("offline"):
+                            raise RuntimeError("请先完全退出正在运行的星原序曲，再以离线模式启动。")
                         if os.name == "nt" and isinstance(health.get("pid"), int) and health["pid"] > 0:
                             ctypes.windll.user32.AllowSetForegroundWindow(health["pid"])
                         return url
@@ -110,6 +112,7 @@ def main():
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--data-dir", type=Path, default=native.default_data_dir(), help="本机数据目录")
     parser.add_argument("--no-browser", action="store_true", help="仅启动本地服务，向终端输出地址")
+    parser.add_argument("--offline", action="store_true", help="本次不联网获取新闻、官网背景或游戏版本与更新")
     args = parser.parse_args()
     if os.name == "nt" and getattr(sys, "frozen", False):
         # Keep bundled DLLs available to Python without changing the search path of the game or browser.
@@ -123,14 +126,14 @@ def main():
     port_file = directory / "instance.port"
     with instance_lock(directory) as owner:
         if not owner:
-            url = existing_url(port_file)
+            url = existing_url(port_file, offline=args.offline)
             if args.no_browser:
                 if sys.stdout:
                     print(url, flush=True)
             else:
                 activate_existing(url)
             return
-        app = Application(directory)
+        app = Application(directory, offline=args.offline)
         with LocalServer(app, Path(__file__).resolve().parent / "web") as server:
             port_file.write_text(str(server.server_port), encoding="ascii")
             try:
