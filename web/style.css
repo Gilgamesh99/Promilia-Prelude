@@ -510,6 +510,7 @@ dialog::backdrop, .dialog-shade { background: var(--scrim); }
   :focus-visible { outline: 3px solid CanvasText; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
+  /* A nonzero duration implicitly animates otherwise static layout properties for one frame. */
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .shot-tile:is(:hover, :focus-visible) .shot-image img, .more-link:is(:hover, :focus-visible) .ui-icon { transform: none; }
 }

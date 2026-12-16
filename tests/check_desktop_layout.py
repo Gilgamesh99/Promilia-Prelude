@@ -78,6 +78,17 @@ def check(page, server):
     resize(page, 1264, 811)
     tabs.first.press("ArrowRight")
     assert tabs.nth(1).get_attribute("aria-selected") == "true"
+    # Sample the new content before the browser can finish any one-frame transitions.
+    page.evaluate("""() => {
+        const observer = new MutationObserver(() => {
+            const panel = document.querySelector(".news-panel");
+            if (!panel) return;
+            observer.disconnect();
+            const {x, width} = panel.getBoundingClientRect();
+            window.initialNewsBounds = [x, width];
+        });
+        observer.observe(document.querySelector("#page-content"), {childList: true, subtree: true});
+    }""")
     page.locator(".home-news .more-link").click()
     page.locator(".news-list .article-row").first.wait_for()
     page.locator('.filter-chip[aria-pressed="true"]').wait_for()
@@ -87,6 +98,7 @@ def check(page, server):
     page.locator('.filter-chip[data-category=""]').click()
     long = layout(page)
     assert long["extra"] > 0 and long["horizontal"] == 0, long
+    assert page.evaluate("window.initialNewsBounds") == [short["x"], short["width"]], short
     assert (long["x"], long["width"]) == (short["x"], short["width"]), (short, long)
     page.locator(".news-list .article-row").last.scroll_into_view_if_needed()
     assert page.evaluate("window.scrollY > 0")
